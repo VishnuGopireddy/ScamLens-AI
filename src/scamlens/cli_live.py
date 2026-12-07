@@ -418,7 +418,7 @@ class LiveProgressDisplay:
             self.complete_step(message, detail=detail, status="dispatch")
             return
 
-        if stage == "orchestrator_tool_done":
+        if stage in ("orchestrator_tool_done", "evaluator_tool_done"):
             args = data.get("arguments") or {}
             args_preview = ", ".join(
                 f"{k}={repr(v)[:60]}" for k, v in args.items()
@@ -440,6 +440,10 @@ class LiveProgressDisplay:
                     indent=1,
                     sub_items=sub_items or None,
                 )
+            return
+
+        if stage == "evaluator_check":
+            self.complete_step(message, detail=detail, status="orchestrator")
             return
 
         if stage in ("orchestrator_fallback", "incident_stage"):

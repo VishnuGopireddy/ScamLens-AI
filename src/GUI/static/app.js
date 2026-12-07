@@ -105,6 +105,7 @@
     "orchestrator_start",
     "orchestrator_turn",
     "llm_call_done",
+    "evaluator_check",
     "analyzing_image",
     "image_analyzed",
   ]);
@@ -215,6 +216,7 @@
   const _TOOL_STAGES = new Set([
     "orchestrator_tools_dispatched",
     "orchestrator_tool_done",
+    "evaluator_tool_done",
   ]);
 
   function appendStatusEvent(ev, isError = false) {
@@ -1203,8 +1205,8 @@
     const badgesEl = document.getElementById("techRuntimeBadges");
     if (badgesEl) {
       badgesEl.innerHTML = `
+        <span class="pill pill-info">Engine: ${escapeHtml(orch.architecture || "langgraph_send_fanout")}</span>
         <span class="pill pill-info">Max Turns: ${escapeHtml(orch.max_turns)}</span>
-        <span class="pill pill-info">Parallel Workers: ${escapeHtml(orch.max_workers)}</span>
         <span class="pill pill-ok">Tools: ${(arch.tools || []).length}</span>
         <span class="pill ${rt.mock_intelligence ? "pill-warn" : "pill-ok"}">${rt.mock_intelligence ? "Mock Intel" : "Live RDAP/VT"}</span>
       `;
@@ -1268,19 +1270,19 @@
     if (comp.id === "orchestrator") {
       extraHtml = `
         <div class="tech-subpanel">
-          <h4>Phase 1 Execution Cycle (2-Turn Fan-Out / Fan-In)</h4>
+          <h4>LangGraph Execution Cycle (StateGraph + Dynamic Send() Fan-Out)</h4>
           <div class="orch-turn-grid">
             <div class="orch-turn-step">
-              <strong>1. Incident Briefing</strong>
-              PII redacted via <code>redact_pii()</code>; distinct-host URLs prioritized (up to 12) in <code>_build_orchestrator_prompt()</code>.
+              <strong>1. Ingest &amp; Planner</strong>
+              <code>ingest_prechecks</code> sanitizes PII; <code>planner</code> selects tools from <code>SCAMLENS_TOOLS</code> (or builds per-vector fallback tasks).
             </div>
             <div class="orch-turn-step">
-              <strong>2. Turn 1: Parallel Fan-Out</strong>
-              LLM selects forensic tools from <code>SCAMLENS_TOOLS</code>; <code>ThreadPoolExecutor</code> runs calls concurrently.
+              <strong>2. Send() Fan-Out &amp; Fan-In</strong>
+              LangGraph spawns parallel <code>tool_worker</code> branches via <code>Send()</code> and merges results via <code>operator.add</code> reducers.
             </div>
             <div class="orch-turn-step">
-              <strong>3. Turn 2: Forced Synthesis</strong>
-              <code>tools=None</code> enforces final narrative synthesis; <code>scorer.py</code> computes deterministic 0-100 risk score.
+              <strong>3. Evaluator, Synthesis &amp; Score</strong>
+              <code>evaluator</code> verifies brand RAG coverage via <code>Send()</code>, <code>synthesize</code> runs Turn 2 (<code>tools=None</code>), and <code>scorer.py</code> computes 0-100 risk.
             </div>
           </div>
           <details>
@@ -1288,7 +1290,7 @@
             <pre class="tech-pre">${escapeHtml(orch.system_prompt || "")}</pre>
           </details>
           <details style="margin-top:8px;">
-            <summary style="cursor:pointer;font-weight:600;color:#bae6fd;">Fallback &amp; Phase 2 LangGraph Roadmap</summary>
+            <summary style="cursor:pointer;font-weight:600;color:#bae6fd;">LangGraph StateGraph &amp; Fallback Config</summary>
             <pre class="tech-pre">${escapeHtml(JSON.stringify(comp.details || {}, null, 2))}</pre>
           </details>
         </div>

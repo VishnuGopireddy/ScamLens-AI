@@ -32,8 +32,8 @@
     </div>
 
     <div class="global-controls">
-      <span class="pill pill-info">Engine: Phase 1 AI Orchestrator</span>
-      <button class="tab-btn tab-btn-tech" data-tab="architecture" role="tab" title="Inspect Orchestrator, 9 Tools &amp; Architecture">
+      <span class="pill pill-info">Engine: LangGraph Send() Fan-Out</span>
+      <button class="tab-btn tab-btn-tech" data-tab="architecture" role="tab" title="Inspect LangGraph StateGraph, Send() Workers &amp; 9 Tools">
         Technical Details
       </button>
     </div>
@@ -283,7 +283,7 @@
         <!-- INTERACTIVE AGENTIC AI ARCHITECTURE DIAGRAM -->
         <div class="agentic-diagram-wrap">
           <div class="diagram-header">
-            <h3>Agentic AI Architecture Diagram (Phase 1: 2-Turn Parallel Fan-Out / Fan-In + Deterministic Guardrail)</h3>
+            <h3>Agentic AI Architecture Diagram (LangGraph StateGraph + Dynamic Send() Fan-Out + Evaluator Loop)</h3>
             <span class="hint">Click any block in the diagram to jump to its details</span>
           </div>
           <svg class="agentic-svg" viewBox="0 0 1120 420" role="img" aria-label="ScamLens-AI Agentic AI Architecture Diagram">
@@ -299,14 +299,14 @@
               </marker>
             </defs>
 
-            <!-- Outer Phase 1 Frame -->
+            <!-- Outer LangGraph StateGraph Frame -->
             <rect x="200" y="14" width="665" height="318" rx="14" fill="rgba(56,189,248,0.04)" stroke="#2a3954" stroke-dasharray="6 4" />
-            <text x="216" y="36" fill="#7dd3fc" font-size="12" font-weight="700">PHASE 1 AGENTIC ORCHESTRATOR (OpenAICompatibleClient.run_agent_loop, max_turns=2)</text>
+            <text x="216" y="36" fill="#7dd3fc" font-size="12" font-weight="700">LANGGRAPH ORCHESTRATOR (StateGraph + Send() Fan-Out + operator.add Fan-In)</text>
 
-            <!-- Step 1: Input & Privacy Guard -->
+            <!-- Step 1: ingest_prechecks Node -->
             <g class="svg-node" data-diag-comp="privacy">
               <rect x="16" y="72" width="155" height="92" rx="10" fill="#121a28" stroke="#38bdf8" stroke-width="1.5" />
-              <text x="93" y="96" text-anchor="middle" fill="#7dd3fc" font-size="11" font-weight="700">1. PRE-CHECKS</text>
+              <text x="93" y="96" text-anchor="middle" fill="#7dd3fc" font-size="11" font-weight="700">1. ingest_prechecks</text>
               <text x="93" y="116" text-anchor="middle" fill="#e6edf7" font-size="12" font-weight="700">Privacy Guard</text>
               <text x="93" y="134" text-anchor="middle" fill="#93a4bf" font-size="10">Contact check + PII</text>
               <text x="93" y="148" text-anchor="middle" fill="#93a4bf" font-size="10">redaction &amp; URL extract</text>
@@ -320,25 +320,25 @@
               <text x="93" y="256" text-anchor="middle" fill="#93a4bf" font-size="10">SPF/DKIM/DMARC, OCR</text>
             </g>
 
-            <!-- Arrow Pre-checks -> Turn 1 -->
+            <!-- Arrow Pre-checks -> Planner -->
             <line x1="171" y1="118" x2="214" y2="118" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arrowBlue)" />
             <path d="M93,196 L93,168" stroke="#38bdf8" stroke-width="1.4" marker-end="url(#arrowBlue)" />
 
-            <!-- Turn 1: LLM Planner -->
+            <!-- Turn 1: Planner Node -->
             <g class="svg-node" data-diag-comp="orchestrator">
               <rect x="220" y="64" width="175" height="108" rx="10" fill="#162540" stroke="#38bdf8" stroke-width="2" />
-              <text x="307" y="88" text-anchor="middle" fill="#38bdf8" font-size="11" font-weight="700">TURN 1: FAN-OUT</text>
-              <text x="307" y="108" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">LLM Tool Planner</text>
+              <text x="307" y="88" text-anchor="middle" fill="#38bdf8" font-size="11" font-weight="700">NODE 2: PLANNER</text>
+              <text x="307" y="108" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">Task &amp; Tool Planner</text>
               <text x="307" y="128" text-anchor="middle" fill="#cbd5e1" font-size="10">Sanitized briefing +</text>
               <text x="307" y="143" text-anchor="middle" fill="#cbd5e1" font-size="10">up to 12 distinct-host URLs</text>
-              <text x="307" y="159" text-anchor="middle" fill="#7dd3fc" font-size="10">Emits parallel tool_calls</text>
+              <text x="307" y="159" text-anchor="middle" fill="#7dd3fc" font-size="10">Emits Send() workers</text>
             </g>
 
-            <!-- Parallel ThreadPoolExecutor Box -->
+            <!-- Parallel Send() tool_worker Pool -->
             <g class="svg-node" data-diag-comp="tools">
               <rect x="435" y="54" width="225" height="205" rx="10" fill="#121a28" stroke="#22c55e" stroke-width="1.6" />
-              <text x="547" y="76" text-anchor="middle" fill="#86efac" font-size="11" font-weight="700">PARALLEL TOOL DISPATCH</text>
-              <text x="547" y="92" text-anchor="middle" fill="#93a4bf" font-size="10">ThreadPoolExecutor (max 8 workers)</text>
+              <text x="547" y="76" text-anchor="middle" fill="#86efac" font-size="11" font-weight="700">SEND() PARALLEL WORKERS</text>
+              <text x="547" y="92" text-anchor="middle" fill="#93a4bf" font-size="10">tool_worker instances (Send API)</text>
 
               <rect x="448" y="104" width="199" height="28" rx="6" fill="#1d293f" stroke="#2a3954" class="svg-tool-chip" data-diag-tool="analyze_url_structure" />
               <text x="547" y="122" text-anchor="middle" fill="#e6edf7" font-size="10" font-family="monospace">URL + Auth + Contact Tools</text>
@@ -350,31 +350,31 @@
               <text x="547" y="190" text-anchor="middle" fill="#e6edf7" font-size="10" font-family="monospace">Brand RAG + QR/UPI + Text</text>
 
               <rect x="448" y="208" width="199" height="38" rx="6" fill="rgba(34,197,94,0.12)" stroke="rgba(34,197,94,0.45)" />
-              <text x="547" y="224" text-anchor="middle" fill="#86efac" font-size="10" font-weight="700">Dual Output per Tool</text>
-              <text x="547" y="238" text-anchor="middle" fill="#cbd5e1" font-size="9.5">JSON ToolMessage + EvidenceItem[]</text>
+              <text x="547" y="224" text-anchor="middle" fill="#86efac" font-size="10" font-weight="700">operator.add Fan-In</text>
+              <text x="547" y="238" text-anchor="middle" fill="#cbd5e1" font-size="9.5">ToolMessage + EvidenceItem[]</text>
             </g>
 
-            <!-- Arrow Turn 1 -> Parallel Pool -->
+            <!-- Arrow Planner -> Send() Pool -->
             <line x1="395" y1="118" x2="429" y2="118" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arrowBlue)" />
 
-            <!-- Turn 2: Forced Synthesis -->
+            <!-- Evaluator & Synthesis -->
             <g class="svg-node" data-diag-comp="orchestrator">
               <rect x="692" y="64" width="158" height="108" rx="10" fill="#162540" stroke="#38bdf8" stroke-width="2" />
-              <text x="771" y="88" text-anchor="middle" fill="#38bdf8" font-size="11" font-weight="700">TURN 2: FAN-IN</text>
-              <text x="771" y="108" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">LLM Synthesis</text>
-              <text x="771" y="128" text-anchor="middle" fill="#cbd5e1" font-size="10">tools=None forces</text>
-              <text x="771" y="143" text-anchor="middle" fill="#cbd5e1" font-size="10">correlated narrative</text>
+              <text x="771" y="88" text-anchor="middle" fill="#38bdf8" font-size="11" font-weight="700">FAN-IN + SYNTHESIS</text>
+              <text x="771" y="108" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">Evaluator &amp; LLM</text>
+              <text x="771" y="128" text-anchor="middle" fill="#cbd5e1" font-size="10">Brand RAG coverage</text>
+              <text x="771" y="143" text-anchor="middle" fill="#cbd5e1" font-size="10">+ Turn 2 synthesis</text>
               <text x="771" y="159" text-anchor="middle" fill="#7dd3fc" font-size="10">(No score guessing)</text>
             </g>
 
-            <!-- Arrow Parallel Pool -> Turn 2 -->
+            <!-- Arrow Send() Pool -> Evaluator/Synthesis -->
             <line x1="660" y1="118" x2="686" y2="118" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arrowBlue)" />
 
-            <!-- Fallback Box inside/bottom of Phase 1 -->
+            <!-- Fallback / Evaluator Loop Box -->
             <g class="svg-node" data-diag-comp="orchestrator">
               <rect x="220" y="268" width="440" height="50" rx="8" fill="rgba(245,158,11,0.10)" stroke="#f59e0b" stroke-width="1.3" />
-              <text x="440" y="289" text-anchor="middle" fill="#fcd34d" font-size="11" font-weight="700">RESILIENT OFFLINE FALLBACK</text>
-              <text x="440" y="306" text-anchor="middle" fill="#fde68a" font-size="10">On ModelInferenceError or offline mock -&gt; runs deterministic fallback checks</text>
+              <text x="440" y="289" text-anchor="middle" fill="#fcd34d" font-size="11" font-weight="700">EVALUATOR LOOP &amp; DETERMINISTIC FALLBACK</text>
+              <text x="440" y="306" text-anchor="middle" fill="#fde68a" font-size="10">Missing brand RAG -> Send() follow-up; Offline LLM -> per-vector Send() fallback</text>
             </g>
             <path d="M307,172 L307,262" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrowAmber)" />
 
