@@ -343,19 +343,22 @@ ScamLens-AI/
 │   │   ├── core/             # Configuration, dataclass domain models, custom exceptions
 │   │   ├── extractors/       # Forensic extractors (email, url, text, qr, vision, privacy PII)
 │   │   ├── intelligence/     # Threat intel connectors (ICANN RDAP, VirusTotal v3, mock intel)
-│   │   ├── investigator/     # ScamInvestigator engine (linear & Phase 1 orchestrator), scorer, recommender
+│   │   ├── investigator/     # ScamInvestigator + LangGraph Fan-Out orchestrator (StateGraph + Send), scorer, recommender
 │   │   └── rag/              # Domain knowledge base & Indian trusted entities catalog
 │   └── data_generate_dummy/  # Offline benchmark generation scripts (1.eml ... 20.eml, JSON, MD)
 ├── scripts/
 │   ├── run_gui.py            # Launches the interactive Web GUI at http://127.0.0.1:8080
-│   └── scan_gmail.py         # CLI Gmail inbox scanner (--strategy linear|orchestrator)
+│   └── scan_gmail.py         # CLI Gmail inbox scanner (--strategy orchestrator, --v live output)
 ├── data/
 │   ├── raw_emails/           # Local numbered RFC 5322 MIME files (1.eml ... 20.eml - git-ignored)
 │   ├── spam-indian-bank-emails.json  # Full Gmail REST API JSON format (20 benchmark emails)
 │   └── spam-indian-bank-emails.md    # Raw RFC 5322 MIME email blocks
+├── notebooks/
+│   └── langgraph_fanout_arch.ipynb   # Interactive LangGraph StateGraph + Send() walkthrough
 ├── claude/
-│   └── agentic-ai-plan.md    # v3.0.0 Architecture Blueprint (Phase 1 & Phase 2 Multi-Agent)
-├── tests/                    # 50 passing unit tests (extractors, investigator, orchestrator, GUI/SSE, readers)
+│   ├── agentic-ai-plan.md    # v3.0.0 Architecture Blueprint
+│   └── technical_details.md  # Implemented LangGraph, tool arsenal, and GUI/CLI reference
+├── tests/                    # 65 passing unit tests (LangGraph, extractors, orchestrator, GUI/SSE, readers)
 ├── SETUP.md                  # Comprehensive local development and environment setup guide
 ├── pyproject.toml            # Project packaging & dependency groups ([dev], [ai], [gmail], [agentic])
 └── requirements.txt          # Frozen development dependencies
@@ -392,18 +395,16 @@ result = investigator.investigate_email(first_email)
 print(f"Verdict: {result.verdict.value} | Risk Score: {result.risk_score}/100")
 ```
 
-### C. Agentic AI Orchestrator & Roadmap
+### C. LangGraph Fan-Out / Fan-In Orchestrator
 
-- **Implemented — Phase 1 Orchestrator (`strategy="orchestrator"`)**: A bounded 2-turn parallel fan-out / fan-in tool-calling loop across all 9 tools in `SCAMLENS_TOOLS` (`OpenAICompatibleClient.run_agent_loop()` + `ToolDispatcher`), with automatic fallback to the deterministic `linear` pipeline when the LLM is unreachable and deterministic 0–100 scoring via `scorer.py`.
-- **Phase 2 Roadmap (LangGraph Multi-Agent)**: Hierarchical Supervisor + specialized worker agents (Email Forensics, URL Intel, Content Triage, Reputation) with an Evaluator-Reflector loop.
+- **Implemented — LangGraph `StateGraph` + `Send()` (`strategy="orchestrator"`)**: `ScamInvestigator` compiles and runs the LangGraph workflow in `src/scamlens/investigator/langgraph_orchestrator.py` across all 9 tools in `SCAMLENS_TOOLS` (`ToolDispatcher`), combining dynamic parallel `Send("tool_worker", ...)` fan-out, `Annotated[..., operator.add]` fan-in reducers, an `evaluator` RAG verification loop (`verify_brand_official_domain`), Turn 2 LLM narrative synthesis (`tools=None`), and automatic deterministic per-vector `Send()` fallback when offline or unreachable — capped by deterministic `0–100` scoring in `scorer.py`.
 
 ```mermaid
 flowchart TD
-    Input([User Submission / Email]) --> PreChecks["1. Common Pre-Checks\nContact Heuristics, PII Redaction (redact_pii),\nURL Extraction, Vision OCR"]
-    PreChecks --> Turn1["2. Phase 1 Turn 1 (Fan-Out)\nLLM selects forensic tools from SCAMLENS_TOOLS"]
+    Input([User Submission / Email]) --> PreChecks["1. ingest_prechecks\nContact Heuristics, PII Redaction (redact_pii),\nPOST_ACTION Stage, URL Extraction, Vision OCR"]
+    PreChecks --> Planner["2. planner\nLLM selects tools from SCAMLENS_TOOLS\n(or deterministic per-vector tasks offline)"]
 
-    Turn1 -->|Parallel Tool Calls| Pool["3. ThreadPoolExecutor (max 8 workers)\nToolDispatcher.execute_tool_with_evidence()"]
-    Turn1 -->|ModelInferenceError / Offline Mock| Fallback["Fallback: _investigate_linear()"]
+    Planner -. "Send() Fan-Out" .-> Worker["3. tool_worker (N concurrent branches)\nToolDispatcher.execute_tool_with_evidence()\n& deterministic URL/Text/QR checks"]
 
     subgraph Tools ["9-Tool Forensic Arsenal"]
         T1["URL Structure & Credential Paths"]
@@ -414,15 +415,16 @@ flowchart TD
         T6["Text Urgency, Contact & QR/UPI"]
     end
 
-    Pool --> Tools
-    Tools -->|JSON ToolMessages| Turn2["4. Phase 1 Turn 2 (Fan-In)\ntools=None -> Correlated LLM Narrative"]
-    Tools -->|Typed EvidenceItems| Dedupe["5. Deduplicate & Deterministic Guardrail\nscorer.py (0-100) + recommend.py"]
-    Turn2 --> Dedupe
-    Fallback --> Dedupe
+    Worker --> Tools
+    Worker -->|operator.add Fan-In| Evaluator["4. evaluator\nChecks claimed brand RAG coverage"]
+    Evaluator -. "Missing brand check: Send()" .-> Worker
+    Evaluator -->|LLM mode| Synth["5. synthesize (Turn 2, tools=None)\nCorrelated LLM Narrative"]
+    Evaluator -->|Deterministic fallback| Dedupe["6. finalize\nDeduplicate + scorer.py (0-100) + recommend.py"]
+    Synth --> Dedupe
     Dedupe --> Result([InvestigationResult + Provenance + SSE Stream])
 ```
 
-*Full blueprints, Phase 2 state graphs, and tool availability matrices are documented in [claude/agentic-ai-plan.md](claude/agentic-ai-plan.md).*
+*Detailed architecture docs: [claude/technical_details.md](claude/technical_details.md), [docs/architecture.md](docs/architecture.md), and [claude/agentic-ai-plan.md](claude/agentic-ai-plan.md).*
 
 ### D. Interactive Web GUI (Live SSE Workbench)
 
@@ -450,7 +452,7 @@ pip install -e ".[dev,ai,gmail,agentic]"
 # 3. Configure environment
 cp .env.example .env
 
-# 4. Run full unit test suite (50 passing tests) and benchmark
+# 4. Run full unit test suite (65 passing tests) and benchmark
 PYTHONPATH=src python3 -m unittest discover tests
 PYTHONPATH=src python3 benchmark/runner.py
 ```

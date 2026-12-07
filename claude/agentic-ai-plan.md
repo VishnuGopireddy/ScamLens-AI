@@ -1,8 +1,8 @@
 # ScamLens-AI: Agentic AI Architecture & Implementation Blueprints
 
-> **Document Version**: 3.0.0  
-> **Status**: Comprehensive Architectural Specification & Comparison (Review Fixes Applied)  
-> **Target Module**: `src/scamlens/investigator/agent_workflow.py`  
+> **Document Version**: 3.1.0  
+> **Status**: Design Blueprint & Implementation Status (LangGraph `StateGraph` + `Send()` Live in `langgraph_orchestrator.py`)  
+> **Implemented Engine**: `src/scamlens/investigator/langgraph_orchestrator.py` + `src/scamlens/investigator/engine.py`  
 > **Related Assets**:  
 > - Vector Diagram: [`assets/react_cycle_architecture.svg`](../assets/react_cycle_architecture.svg)  
 > - Interactive Viewer & PNG Exporter: [`assets/react_cycle_architecture.html`](../assets/react_cycle_architecture.html)  
@@ -1060,12 +1060,11 @@ class ScamInvestigator:
   - Implement real VirusTotal v3 client (`check_virustotal_reputation`) with multi-engine consensus and campaign tagging.
   - Consolidate all tool prompts into centralized catalog (`src/scamlens/ai/prompts/catalog/tool_prompts.json`).
   - Formalize 9-tool 2-Turn Parallel Fan-Out / Fan-In Orchestrator in `notebooks/step-step-agentic-ai-tools.ipynb` (Section 11, Cell 29).
-- [ ] **Phase 2: Evaluator-Reflector Multi-Agent Workflow Service**:
-  - Implement `src/scamlens/investigator/agent_workflow.py` with Supervisor / Planner, 4 specialized agents (Email, URL, Content, Reputation), Shared Evidence ledger, and Evaluator feedback loop (`Sufficient Evidence?` -> `Re-investigate`).
-  - Route converged evidence into deterministic `Risk Engine` (`scorer.py`) and final `LLM Report`.
-  - Add `investigate_email_agentic()` method to `ScamInvestigator`.
-- [ ] **Phase 3: CLI & API Strategy Switch**: Add `--agent-architecture=[linear|orchestrator|multiagent]` to `scripts/scan_gmail.py` and `?strategy=` to FastAPI endpoint.
-- [ ] **Phase 4: Empirical Benchmark**: Benchmark against PhishBench to measure precision, recall, latency, and token cost across linear vs. Phase 1 Orchestrator vs. Phase 2 Multi-Agent.
+- [x] **Phase 2: LangGraph `StateGraph` + `Send()` Orchestrator & Evaluator Loop** (replaces linear & `ThreadPoolExecutor` orchestration across the repo):
+  - Implement `src/scamlens/investigator/langgraph_orchestrator.py` (`build_investigation_graph()`) with `ingest_prechecks`, `planner`, dynamic `Send("tool_worker", ...)` Fan-Out, `Annotated[..., operator.add]` Fan-In reducers, `evaluator` RAG follow-up loop (`verify_brand_official_domain`), `synthesize`, and deterministic `finalize` (`scorer.py` + `recommend.py`).
+  - Retire `linear` strategy cleanly across `ScamInvestigator`, API routes, Web GUI, and CLI while keeping `strategy="orchestrator"` backward compatible for all upstream callers.
+  - Document and illustrate the LangGraph patterns in `notebooks/langgraph_fanout_arch.ipynb`.
+- [ ] **Phase 3 (Optional Future Extensions)**: Trace HTTP 301/302 redirect chains (`trace_url_redirects`), semantic FIR/circular RAG (`consult_cybercrime_kb`), and empirical multi-model PhishBench evaluation.
 
 ---
 

@@ -10,10 +10,11 @@ This document describes the **implemented** architecture, execution pipelines, f
 | :--- | :--- | :--- |
 | **Core Models & Config** | `src/scamlens/core/models.py` | `@dataclass` contracts: `InvestigationSubmission`, `EvidenceItem`, `InvestigationResult`, `IncidentStage`, `SeverityLevel`, `VerdictEnum` |
 | | `src/scamlens/core/config.py` | `Settings`, `get_settings()`, `clear_settings_cache()` (`.env` loader) |
-| **Orchestrator Engine** | `src/scamlens/investigator/engine.py` | `ScamInvestigator` (Phase 1 `orchestrator` strategy, pre-checks, offline deterministic fallback, deduplication, live progress events) |
+| **Orchestrator Engine** | `src/scamlens/investigator/engine.py` | `ScamInvestigator` (`orchestrator` strategy entrypoint, `investigate()` / `investigate_email()`, `self.graph` runner) |
+| | `src/scamlens/investigator/langgraph_orchestrator.py` | Compiled LangGraph `StateGraph` + `Send()` Fan-Out/Fan-In workflow (`ingest_prechecks`, `planner`, `tool_worker`, `evaluator`, `synthesize`, `finalize`) |
 | **Scoring & Guidance** | `src/scamlens/investigator/scorer.py` | `calculate_risk_and_verdict()` (deterministic `0–100` scoring & verdict thresholds) |
 | | `src/scamlens/investigator/recommend.py` | `generate_recommendations()` (`PRE_ACTION` vs `POST_ACTION` emergency response) |
-| **AI & Tool Calling** | `src/scamlens/ai/openai_compat.py` | `OpenAICompatibleClient` (`/chat/completions`, `run_agent_loop()`, parallel tool execution, vision) |
+| **AI & Tool Calling** | `src/scamlens/ai/openai_compat.py` | `OpenAICompatibleClient` (`/chat/completions`, XML `<tool_call>` parsing, vision, standalone `run_agent_loop()`) |
 | | `src/scamlens/ai/tools.py` | `SCAMLENS_TOOLS` (9 OpenAI JSON schemas) & `ToolDispatcher` |
 | | `src/scamlens/ai/prompts/` | Prompt catalog (`tool_prompts.json`, YAML templates, `loader.py`) |
 | **Extractors** | `src/scamlens/extractors/email.py` | `GmailAuthManager`, `GmailReader`, `LocalEmailReader`, `parse_gmail_message`, `parse_raw_email`, `extract_email_evidence` |
@@ -33,52 +34,55 @@ This document describes the **implemented** architecture, execution pipelines, f
 
 ## 2. Investigation Engine (`ScamInvestigator`)
 
-All investigations enter `ScamInvestigator.investigate()` or `ScamInvestigator.investigate_email()` in `src/scamlens/investigator/engine.py` and execute via the Phase 1 **`orchestrator`** strategy (`SUPPORTED_STRATEGIES = ("orchestrator",)`).
+All investigations enter `ScamInvestigator.investigate()` or `ScamInvestigator.investigate_email()` in `src/scamlens/investigator/engine.py` and execute via the compiled LangGraph **`StateGraph` + `Send()`** orchestrator (`SUPPORTED_STRATEGIES = ("orchestrator",)`). `investigate_email()` runs `extract_email_evidence(email_msg)` upfront and passes header/attachment findings as `extra_evidence` into `_run_langgraph()`.
 
-### 2.1 Shared Entry: Pre-Checks (`_run_common_pre_checks`)
-Every investigation runs these deterministic steps in order before launching the orchestrator:
-1. **Email Header Forensics** (for `investigate_email`): `extract_email_evidence(email_msg)` inspects `SPF`, `DKIM`, `DMARC`, `Reply-To` mismatch, display-name brand spoofing, and dangerous attachments.
+### 2.1 Node 1: Shared Entry & Pre-Checks (`_ingest_prechecks_node`)
+Every investigation runs these deterministic steps before planning:
+1. **Email Header Forensics** (before graph invoke in `investigate_email()`): `extract_email_evidence(email_msg)` inspects `SPF`, `DKIM`, `DMARC`, `Reply-To` mismatch, display-name brand spoofing, and dangerous attachments.
 2. **Pre-Redaction Contact Check**: `extract_contact_indicators(raw_text)` runs *before* PII masking so 10-digit Indian mobile numbers posing as bank helplines are still detectable.
-3. **Privacy Guard**: When `settings.enable_pii_redaction` is `True`, `redact_pii(raw_text)` replaces OTPs (`[REDACTED_OTP]`), passwords/PINs (`[REDACTED_SECRET]`), 13–16 digit card numbers (`[REDACTED_CARD_NUMBER]`), and Indian mobile numbers (`[REDACTED_PHONE]`), logging a `LOW` `PRIVACY_LEAK` item if redactions occurred.
+3. **Privacy Guard**: When `settings.enable_pii_redaction` is `True`, `redact_pii(raw_text)` replaces OTPs (`[REDACTED_OTP]`), passwords/PINs (`[REDACTED_SECRET]`), 13–16 digit card numbers (`[REDACTED_CARD_NUMBER]`), and Indian mobile numbers (`[REDACTED_PHONE]`), logging a `LOW` `PRIVACY_LEAK` item into `evidence_ledger`.
 4. **Post-Action Stage Check**: If `incident_stage == IncidentStage.POST_ACTION`, adds a `CRITICAL` verified item from `incident_stage_tracker`.
 5. **URL Extraction**: Combines explicit `submission.urls` with `extract_urls(cleaned_text)` and deduplicates while preserving order.
-6. **Multimodal Vision**: For each `submission.image_paths` entry, calls `extract_from_image(img_path, self.ai)` using `vision_model`.
+6. **Multimodal Vision**: For each `submission.image_paths` entry, calls `extract_from_image(img_path, ai)` using `vision_model`.
+7. If `has_content` is `False`, routes directly via `_route_after_ingest()` to `finalize`.
 
-### 2.2 Phase 1 `orchestrator` (`_investigate_orchestrator`)
-A **2-turn parallel Fan-Out / Fan-In** agentic loop (`max_turns=2`, `parallel_tools=True`) implemented in `OpenAICompatibleClient.run_agent_loop()`:
+### 2.2 LangGraph `StateGraph` + `Send()` Fan-Out/Fan-In (`langgraph_orchestrator.py`)
+`build_investigation_graph()` orchestrates parallel workers with `Annotated[List[...], operator.add]` reducers (`evidence_ledger`, `tool_records`, `provenance`, `graph_trace`) and runtime dependencies passed via `RunnableConfig["configurable"]`:
 
 ```text
-Pre-Checks (Email Forensics, Contact Check, Privacy Guard, URL Extract, Vision)
+START ──► ingest_prechecks (Email extra_evidence, Contact Check, Privacy Guard, URL Extract, Vision)
    │
-   ▼  _build_orchestrator_prompt(): headers + context + PII-redacted text + <=12 distinct-host URLs + QR
+   ├─► (not has_content) ────────────────────────────────────────────────────────────────┐
+   │                                                                                     ▼
+   ▼ (has_content)                                                                   finalize
+planner:
+  - LLM mode: Turn 1 chat_completion(..., tools=SCAMLENS_TOOLS) -> WorkerTask[]
+  - Offline/Error/Simulated fallback: _build_deterministic_tasks() -> det_text, N×det_url, M×det_qr
    │
-┌──────────────────────────────────────────────────────────────────────────────┐
-│ Turn 1 (Fan-Out): POST /chat/completions with 9 SCAMLENS_TOOLS schemas       │
-│   └─► Model emits tool_calls[]                                               │
-│                                                                              │
-│ Concurrent Execution: ThreadPoolExecutor (max 8 workers)                     │
-│   └─► ToolDispatcher._dispatch_with_evidence() via as_completed()            │
-│       Returns BOTH:                                                          │
-│       1. JSON payload -> role="tool" message for LLM Turn 2                  │
-│       2. Typed EvidenceItem[] -> accumulated in deterministic order          │
-│                                                                              │
-│ Turn 2 (Fan-In): POST /chat/completions with tools=None                      │
-│   └─► Forces text-only narrative synthesis across all tool outputs           │
-└──────────────────────────────────────────────────────────────────────────────┘
+   ├─► _route_planned_workers(): [Send("tool_worker", {"task": t}) for t in planned_tasks]
+   ▼
+tool_worker (concurrent LangGraph Pregel execution across N Send() branches):
+  - Returns incremental updates merged via operator.add reducers:
+    1. evidence_ledger: typed EvidenceItem[]
+    2. tool_records: role="tool" ToolMessages (for LLM mode) + timing metadata
+    3. provenance: langgraph_send_fanout attribution records
    │
-   ├─► Automatic Offline Fallback (_run_deterministic_fallback):
-   │   if AI client lacks run_agent_loop, raises ModelInferenceError, or returns
-   │   "[Simulated ...]" with 0 tool calls -> runs deterministic text/URL/QR checks
+   ▼ (Barrier Fan-In)
+evaluator (_evaluator_node):
+  - Checks if claimed institutional brand + URL exist without verify_brand_official_domain
+  - If gap detected (iteration == 0): dispatches Send("tool_worker", evaluator_rag) -> loops back
    │
-   └─► _finalize_result(findings + tool EvidenceItems, llm_narrative)
+   ├─► (LLM mode with tool_records) ──► synthesize (Turn 2: tools=None narrative) ──┐
+   │                                                                                 ▼
+   └─► (Deterministic fallback / direct reply) ──────────────────────────────────► finalize
 ```
 
 **Important Prompt & Guardrail Details:**
-- `_build_orchestrator_prompt()` caps extracted URLs at **12** and allows at most **2 URLs per distinct hostname** so marketing emails with dozens of tracking links do not bloat the LLM context.
-- **No LLM Score Guessing:** The LLM only produces tool selections (Turn 1) and the explanatory narrative (Turn 2). Numeric scoring and verdicts are always computed deterministically afterward.
+- `build_orchestrator_prompt()` caps extracted URLs at **12** and allows at most **2 URLs per distinct hostname** so marketing emails with dozens of tracking links do not bloat the LLM context.
+- **No LLM Score Guessing:** The LLM only produces tool selections (`planner`) and the explanatory narrative (`synthesize`). Numeric scoring and verdicts are always computed deterministically in `finalize`.
 
-### 2.3 Shared Exit: Deduplication, Scoring & Recommendations (`_finalize_result`)
-1. `_deduplicate_evidence(findings)` removes exact duplicates on `(category, source, summary)` while preserving order (preventing double-counting when both pre-checks and an orchestrator tool flag the same SPF failure or contact indicator).
+### 2.3 Shared Exit: Deduplication, Scoring & Recommendations (`_finalize_node`)
+1. `deduplicate_evidence(evidence_ledger)` (re-exported as `_deduplicate_evidence` in `engine.py`) removes exact duplicates on `(category, source, summary)` while preserving order (preventing double-counting across pre-checks, tool workers, and evaluator RAG checks).
 2. `calculate_risk_and_verdict(unique_findings, has_content)` (`src/scamlens/investigator/scorer.py`):
    - Empty input (`not has_content`): score `0`, confidence `0.20`, `Insufficient evidence`.
    - Zero findings: score `10`, confidence `0.60`, `No clear scam indicators found`.
@@ -93,9 +97,9 @@ Pre-Checks (Email Forensics, Contact Check, Privacy Guard, URL Extract, Vision)
 
 ## 3. State & Memory Model
 
-ScamLens-AI has **no persistent cross-investigation agent memory** (no vector store, conversation memory, or LangGraph checkpointer):
-- **Per-Investigation Scope:** Each `investigate()` / `investigate_email()` call creates a fresh local `findings` list and discards it on return.
-- **Per-Orchestrator Run Scope:** Tools in `ToolDispatcher` are stateless and run concurrently; they cannot read each other's outputs mid-batch. Only the Turn 2 LLM call receives all `role="tool"` JSON messages together in its local `messages` list.
+ScamLens-AI uses **per-investigation LangGraph `TypedDict` state** without a persistent cross-investigation checkpointer:
+- **Per-Investigation LangGraph State (`InvestigationGraphState`):** Created fresh on each `ScamInvestigator.investigate()` / `investigate_email()` invocation and discarded on return.
+- **Parallel Fan-In Reducers:** Concurrent `Send("tool_worker", ...)` branches receive isolated `WorkerSubState` payloads and write only incremental slices (`evidence_ledger`, `tool_records`, `provenance`, `graph_trace`) merged deterministically via `Annotated[List[...], operator.add]`. Shared runtime dependencies (`ai`, `intel`, `rag`, `tool_dispatcher`, `on_progress`, `settings`) are injected via LangGraph `RunnableConfig["configurable"]`.
 - **Read-Only Knowledge Base:** `RegionalKnowledgeBase` loads `src/scamlens/rag/data/trusted_domains.json` read-only.
 - **Process / UI Caches:**
   - `src/scamlens/core/config.py`: `_cached_settings` singleton (resettable via `clear_settings_cache()`).
@@ -174,4 +178,4 @@ Defined in `src/scamlens/intelligence/client.py`:
 ### 7.2 Gmail CLI & Live Process Renderer (`scripts/scan_gmail.py`, `src/scamlens/cli_live.py`)
 - Supports `-v` / `--v` / `--verbose` and `--json` (`--v --json` routes live UI to `stderr` so `stdout` stays valid JSON).
 - `LiveProgressDisplay` uses `rich.live.Live` (`transient=True`, `redirect_stdout=False`, `redirect_stderr=False`) with separated `_print_lock` / `_state_lock` locking to render an animated spinner on TTYs and line-by-line streamed events in non-TTY pipes.
-- `OpenAICompatibleClient.run_agent_loop()` emits `orchestrator_turn` and `llm_call_done` events (carrying `latency_ms`, `usage` tokens, `finish_reason`, and tool decisions) plus real-time `orchestrator_tool_done` events via `concurrent.futures.as_completed()`, highlighted as `[LLM CALL #N]` in CLI output.
+- `src/scamlens/investigator/langgraph_orchestrator.py` emits `orchestrator_turn` and `llm_call_done` events (carrying `latency_ms`, `usage` tokens, `finish_reason`, and tool decisions), real-time `orchestrator_tool_done` / `evaluator_tool_done` events from concurrent `Send("tool_worker", ...)` branches, and `evaluator_check` milestones, highlighted as `[LLM CALL #N]` in CLI output.

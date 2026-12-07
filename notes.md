@@ -95,6 +95,6 @@ response = client.chat_completion(
 ---
 
 ## Testing & Verification
-- Unit test suite: `tests/test_prompts.py`
-- Test coverage: Loading all catalog prompts, validating variable requirements, verifying few-shot message generation, and error handling.
-- Status: **19/19 passing** across all test suites (`python3 -m unittest discover tests`).
+- Unit test suite: `tests/test_prompts.py`, `tests/test_langgraph_arch.py`, `tests/test_investigator.py`, `tests/test_gui_server.py`, and extractor/reader suites.
+- Test coverage: Loading all catalog prompts, LangGraph `StateGraph` + `Send()` parallel fan-out and evaluator RAG loop, SSE streaming, email forensics, and error handling.
+- Status: **65/65 passing** across all test suites (`python3 -m unittest discover -s tests`).
