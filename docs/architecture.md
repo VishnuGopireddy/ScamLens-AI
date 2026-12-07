@@ -32,12 +32,12 @@ flowchart TD
         PromptYAML[(YAML Prompt Catalog\ntext_triage, vision, agent, synthesis, action)] --> PromptLoader[Typed Prompt Loader\nValidates vars, renders messages, injects few-shot]
     end
 
-    subgraph DecisionEngine [5. Reasoning & Decision Engine]
+    subgraph DecisionEngine [5. LangGraph Orchestrator & Decision Engine]
         PromptLoader --> AIClient[Universal OpenAI-Compatible Client\nGroq / Ollama / vLLM / Gemini / OpenAI]
-        ThreatIntel --> AIClient
-        RAG --> AIClient
-        AIClient --> Correlator[Evidence Correlator & Agentic Tool Loop\nChain-of-Thought Forensic Deduction]
-        Correlator --> Scorer[Calibrated 0-100 Risk Scorer]
+        ThreatIntel --> LangGraphEngine[LangGraph StateGraph + Send Fan-Out\nPlanner -> Parallel tool_worker -> Evaluator RAG Loop -> Synthesize]
+        RAG --> LangGraphEngine
+        AIClient --> LangGraphEngine
+        LangGraphEngine --> Scorer[Calibrated 0-100 Risk Scorer]
         Scorer --> VerdictClassifier[Verdict Decider\nLikely Scam / Suspicious / Insufficient / No Clear Indicators]
         VerdictClassifier --> RecommendationEngine[Contextual Recommendation Engine\nPre-Action vs Post-Harm Guidance]
     end
@@ -71,7 +71,7 @@ src/scamlens/ai/prompts/
 | :--- | :--- | :--- | :--- |
 | **1** | `text_triage_v1.yaml` | Rapid screening of incoming SMS/WhatsApp/Hinglish text for suspicious claims, phone numbers, and urgent threats. | **Few-Shot In-Context Learning** |
 | **2** | `vision_screenshot_v1.yaml` | OCR extraction, sender badge validation, and visual layout spoof analysis on message screenshots. | **Multimodal Vision Prompting** |
-| **3** | `investigation_agent_v1.yaml` | System prompt driving the tool-calling loop (`run_agent_loop`), directing tool selection (RAG lookup, URL parser, threat check). | **ReAct / Tool Schema Calling** |
+| **3** | `investigation_agent_v1.yaml` | Agent system prompt template (complemented by `tool_prompts.json` for LangGraph `planner` + `SCAMLENS_TOOLS` dispatch). | **ReAct / Tool Schema Calling** |
 | **4** | `evidence_synthesis_v1.yaml` | Forensic correlation of multimodal findings, scoring calibration (0–100), and reporting unresolved uncertainties. | **Chain-of-Thought (CoT) & JSON Mode** |
 | **5** | `action_guidance_v1.yaml` | Contextual action generator tailoring advice for pre-action prevention vs urgent post-harm response. | **Conditional Guardrail Prompting** |
 

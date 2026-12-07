@@ -136,35 +136,34 @@ def get_architecture_details() -> Dict[str, Any]:
         {
             "id": "orchestrator",
             "step": "03",
-            "title": "Phase 1 AI Orchestrator",
-            "subtitle": "2-Turn Parallel Fan-Out / Fan-In Tool Loop",
+            "title": "LangGraph Fan-Out Orchestrator",
+            "subtitle": "StateGraph + Dynamic Send() Workers + Evaluator Loop",
             "badge": "CORE ENGINE",
-            "module": "src/scamlens/investigator/engine.py + src/scamlens/ai/openai_compat.py",
+            "module": "src/scamlens/investigator/engine.py + src/scamlens/investigator/langgraph_orchestrator.py",
             "summary": (
-                "Coordinates an LLM reasoning loop over all 9 forensic tools using OpenAI-compatible "
-                "tool calling (Groq, Ollama, vLLM, Gemini, OpenAI, or custom HTTPS endpoints)."
+                "Executes a compiled LangGraph StateGraph orchestrating LLM tool planning, dynamic Send() parallel "
+                "fan-out across forensic workers, operator.add fan-in reducers, an Evaluator-Reflector brand RAG loop, "
+                "and forced Turn 2 narrative synthesis."
             ),
             "highlights": [
-                "Turn 1 (Fan-Out): Sends PII-sanitized incident briefing + 9 tool JSON schemas; model emits parallel tool_calls.",
-                "Concurrent Execution: OpenAICompatibleClient.run_agent_loop() dispatches tools via ThreadPoolExecutor (up to 8 workers).",
-                "Typed Evidence Capture: ToolDispatcher.execute_tool_with_evidence() returns JSON ToolMessages for the LLM AND typed EvidenceItems for deterministic scoring.",
-                "Turn 2 (Forced Synthesis): Omits tools (tools=None) on the final turn so the model correlates all tool outputs into a structured forensic narrative.",
-                "Resilient Fallback: Automatically runs deterministic fallback checks on ModelInferenceError or offline simulated mock output.",
+                "Node 1 (ingest_prechecks): Runs pre-redaction contact checks, redact_pii(), POST_ACTION tracking, URL extraction, and vision analysis.",
+                "Node 2 (planner): Turn 1 LLM selects parallel tools from SCAMLENS_TOOLS (or builds per-vector deterministic tasks if offline/unreachable).",
+                "Dynamic Send() Fan-Out: Conditional edge spawns N concurrent tool_worker instances via LangGraph Send('tool_worker', {'task': t}).",
+                "Reducer Fan-In: Annotated[List[EvidenceItem], operator.add] & tool_records merge worker results without shared-state races.",
+                "Evaluator Loop & Turn 2 Synthesis: evaluator verifies claimed brand RAG coverage via Send(), then synthesize runs Turn 2 (tools=None) before deterministic scoring.",
             ],
             "details": {
+                "engine": "langgraph.graph.StateGraph + langgraph.types.Send",
                 "max_turns": 2,
                 "parallel_tools": True,
-                "max_workers": 8,
-                "url_prompt_cap": "Up to 12 URLs (max 2 per distinct hostname) in _build_orchestrator_prompt()",
+                "fan_in_reducer": "Annotated[List[EvidenceItem], operator.add]",
+                "evaluator_loop": "verify_brand_official_domain follow-up Send() when claimed brand lacks RAG verification",
+                "url_prompt_cap": "Up to 12 URLs (max 2 per distinct hostname) in build_orchestrator_prompt()",
                 "fallback_triggers": [
-                    "Client lacks run_agent_loop()",
+                    "Client lacks chat_completion()",
                     "ModelInferenceError (endpoint unreachable / HTTP error)",
-                    "Empty tool_history with '[Simulated ...]' offline mock response",
+                    "Empty tool_calls with '[Simulated ...]' offline mock response",
                 ],
-                "phase2_roadmap": (
-                    "Planned in claude/agentic-ai-plan.md: LangGraph Supervisor + Specialized Worker Agents "
-                    "(Email, URL, Content, Reputation) + Evaluator-Reflector re-investigation cycle."
-                ),
             },
         },
         {
@@ -307,10 +306,12 @@ def get_architecture_details() -> Dict[str, Any]:
         "runtime": health_check(),
         "orchestrator": {
             "strategy": "orchestrator",
+            "architecture": "langgraph_send_fanout",
             "fallback_strategy": "deterministic_fallback",
             "max_turns": 2,
             "parallel_tools": True,
-            "max_workers": 8,
+            "fan_in_reducer": "operator.add",
+            "evaluator_loop": True,
             "system_prompt": orchestrator_cfg.get("system_prompt", ""),
             "synthesis_prompt": orchestrator_cfg.get("synthesis_prompt", ""),
         },

@@ -235,7 +235,8 @@ Run the CLI scanner to triage emails directly from your terminal:
 # Scan the 5 latest unread emails
 python3 scripts/scan_gmail.py --query "is:unread" --max-results 5
 
-# Scan using the Phase 1 AI Orchestrator strategy
+# Scan using the LangGraph Fan-Out Orchestrator (default)
+python3 src/scamlens/cli.py --text "..." --url "..."
 python3 scripts/scan_gmail.py --query "is:unread" --max-results 5 --strategy orchestrator
 
 # Scan latest emails in the Inbox
@@ -274,26 +275,26 @@ for msg in messages:
 
 ---
 
-## 7. Agentic AI & Phase 1 Orchestrator
+## 7. LangGraph Fan-Out Orchestrator (`StateGraph` + `Send`)
 
-ScamLens-AI implements a **Phase 1 2-Turn Parallel Tool Orchestrator** (`strategy="orchestrator"`) in `src/scamlens/investigator/engine.py` and `src/scamlens/ai/openai_compat.py`:
-- **Turn 1 (Parallel Fan-Out)**: The LLM selects tools from the 9-tool `SCAMLENS_TOOLS` catalog (`src/scamlens/ai/tools.py`), and `ThreadPoolExecutor` runs them concurrently.
-- **Turn 2 (Forced Synthesis & Deterministic Scoring)**: The LLM synthesizes correlated findings while `src/scamlens/investigator/scorer.py` computes the deterministic 0–100 risk score and verdict from typed `EvidenceItem`s.
-- **Resilient Fallback**: Automatically falls back to `strategy="linear"` if the LLM endpoint is unreachable or running in simulated offline mode.
+ScamLens-AI orchestrates investigations using a compiled **LangGraph `StateGraph` + `Send()`** workflow (`strategy="orchestrator"`) in `src/scamlens/investigator/engine.py` and `src/scamlens/investigator/langgraph_orchestrator.py`:
+- **`ingest_prechecks`**: Runs pre-redaction contact checks, `redact_pii()`, `POST_ACTION` harm tracking, URL extraction, and vision analysis.
+- **`planner` & `Send()` Fan-Out**: Calls the LLM over the 9-tool `SCAMLENS_TOOLS` catalog (`src/scamlens/ai/tools.py`) and dispatches one concurrent `tool_worker` instance per task via LangGraph `Send()`.
+- **Fan-In Reducers & Evaluator Loop**: Merges `EvidenceItem`s and tool records using `Annotated[..., operator.add]`, checks brand RAG coverage in `evaluator` (dispatching `verify_brand_official_domain` via `Send()` if needed), synthesizes Turn 2 narrative (`tools=None`), and computes the deterministic `0–100` score via `src/scamlens/investigator/scorer.py`.
+- **Resilient Offline Fallback**: Automatically switches to per-vector deterministic `Send()` workers (`det_text`, per-URL `det_url`, per-QR `det_qr`) if the LLM endpoint is unreachable or running in simulated offline mode.
 
-### A. Installing Agentic Dependencies
-Install the dedicated `agentic` extras group for LangGraph notebook workflows and Phase 2 development:
+### A. Core LangGraph Dependencies
+`langgraph>=1.2.0` and `langchain-core>=0.3.0` are included in core `pyproject.toml` dependencies (and `[agentic]` extras):
 ```bash
-uv pip install -e ".[agentic]"
+uv pip install -e ".[dev,ai,gmail,agentic]"
 # Or using pip:
 pip install langgraph>=1.2.0 langchain-core>=0.3.0
 ```
 
-### B. Architectural Blueprints (Phase 2 Roadmap)
-Refer to [claude/agentic-ai-plan.md](claude/agentic-ai-plan.md) for the Phase 2 LangGraph specification:
-- **Plan A (Hierarchical Multi-Agent Orchestrator)**: A supervisor agent routes investigation tasks to specialized domain subagents (Email Forensics, Threat Intel, Content Triage, Evidence Synthesizer).
-- **Plan B (Cyclic ReAct State Machine)**: A stateful ReAct cycle with iterative tool invocation and dynamic termination safeguards.
-- **Plan C (Unified Hybrid Engine)**: Dynamically selects Plan B for low-latency single email triage and Plan A for complex, multi-evidence incidents.
+### B. Interactive Notebook & Design Reference
+- Walkthrough & SVG diagrams: [notebooks/langgraph_fanout_arch.ipynb](notebooks/langgraph_fanout_arch.ipynb)
+- Implemented architecture details: [claude/technical_details.md](claude/technical_details.md)
+- Original Phase 1 / Phase 2 design blueprints: [claude/agentic-ai-plan.md](claude/agentic-ai-plan.md)
 
 ---
 
@@ -314,7 +315,7 @@ Open `http://127.0.0.1:8080` in your browser to access:
 1. **Multimodal Investigator**: Submit message text, URLs, QR/UPI payloads, screenshots (drag-and-drop), `PRE_ACTION`/`POST_ACTION` stage, and one-click benchmark presets.
 2. **Email & Gmail Forensics**: Inspect local datasets (`data/raw_emails`), fetch/scan live Gmail messages (requires `credentials.json` + cached `token.json`), or paste/upload `.eml` files with a live status feed (`reading_email` → `email_parsed` → `analyzing_url` → `scoring` → `completed`).
 3. **Trusted Registry & Samples**: Browse verified Indian bank domains, SMS headers, helplines (`1930`), UPI rules, and sample scenarios.
-4. **Technical Details (Top-Right Tab)**: Interactive architecture diagram, Phase 1 Orchestrator flow & live system prompt inspector, and 9-tool JSON schema explorer.
+4. **Technical Details (Top-Right Tab)**: Interactive LangGraph `StateGraph` + `Send()` architecture diagram, live system prompt inspector, and 9-tool JSON schema explorer.
 
 ---
 
@@ -336,7 +337,7 @@ uvicorn scamlens.api.main:app --host 0.0.0.0 --port 8000 --reload
 ## 10. Running Tests & Evaluation Benchmark
 
 ```bash
-# Run unit test suite (50 unit tests covering extractors, orchestrator, GUI/SSE, models, readers)
+# Run unit test suite (65 unit tests covering LangGraph fan-out, extractors, GUI/SSE, models, readers)
 PYTHONPATH=src python3 -m unittest discover tests -v
 
 # Run reproducible evaluation benchmark (README §9 & §10)
