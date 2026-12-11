@@ -12,7 +12,6 @@ import logging
 import mimetypes
 import queue
 import threading
-import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -37,6 +36,7 @@ from scamlens.api.routes.investigate import (
 )
 from scamlens.core.config import clear_settings_cache
 from scamlens.core.models import IncidentStage
+from scamlens.core.time_utils import now_ist_hms
 from scamlens.extractors.email import LocalEmailReader
 from scamlens.investigator.engine import ScamInvestigator
 
@@ -127,7 +127,7 @@ class ScamLensGUIHandler(BaseHTTPRequestHandler):
                     "error",
                     {
                         "message": str(exc),
-                        "timestamp": time.strftime("%H:%M:%S"),
+                        "timestamp": now_ist_hms(),
                     },
                 )
             finally:
@@ -277,7 +277,7 @@ class ScamLensGUIHandler(BaseHTTPRequestHandler):
                     {
                         "stage": "started",
                         "message": "Starting ScamLens-AI multimodal investigation...",
-                        "timestamp": time.strftime("%H:%M:%S"),
+                        "timestamp": now_ist_hms(),
                     },
                 )
                 result = handle_investigate_request(
@@ -297,7 +297,7 @@ class ScamLensGUIHandler(BaseHTTPRequestHandler):
                     {
                         "stage": "started",
                         "message": "Initializing email forensic pipeline...",
-                        "timestamp": time.strftime("%H:%M:%S"),
+                        "timestamp": now_ist_hms(),
                     },
                 )
                 result = handle_email_investigate_request(
@@ -334,7 +334,7 @@ class ScamLensGUIHandler(BaseHTTPRequestHandler):
                         {
                             "stage": "reading_inbox",
                             "message": f"Connecting to Gmail REST API (query='{query}', max={max_results})...",
-                            "timestamp": time.strftime("%H:%M:%S"),
+                            "timestamp": now_ist_hms(),
                         },
                     )
                     reader = build_non_interactive_gmail_reader()
@@ -362,7 +362,7 @@ class ScamLensGUIHandler(BaseHTTPRequestHandler):
                                 if known_ids
                                 else f"Found {total} Gmail message(s) matching '{query}'"
                             ),
-                            "timestamp": time.strftime("%H:%M:%S"),
+                            "timestamp": now_ist_hms(),
                             "data": {
                                 "total": len(summaries),
                                 "new_count": total,
@@ -377,7 +377,7 @@ class ScamLensGUIHandler(BaseHTTPRequestHandler):
                             {
                                 "stage": "reading_email",
                                 "message": f"[{idx}/{total}] Reading Gmail message {msg_id}...",
-                                "timestamp": time.strftime("%H:%M:%S"),
+                                "timestamp": now_ist_hms(),
                             },
                         )
                         msg = reader.get_message(msg_id)
@@ -387,7 +387,7 @@ class ScamLensGUIHandler(BaseHTTPRequestHandler):
                                 "stage": "email_parsed",
                                 "message": f"[{idx}/{total}] Parsed email: \"{msg.subject}\" from {msg.sender or msg.sender_email}",
                                 "detail": f"SPF={msg.spf_status.upper()} | DKIM={msg.dkim_status.upper()} | DMARC={msg.dmarc_status.upper()} | {len(msg.extracted_urls)} URL(s)",
-                                "timestamp": time.strftime("%H:%M:%S"),
+                                "timestamp": now_ist_hms(),
                                 "data": {"email": msg.to_dict(), "index": idx, "total": total},
                             },
                         )
@@ -414,7 +414,7 @@ class ScamLensGUIHandler(BaseHTTPRequestHandler):
                                 if known_ids
                                 else "Inbox scan complete."
                             ),
-                            "timestamp": time.strftime("%H:%M:%S"),
+                            "timestamp": now_ist_hms(),
                             "new_count": total,
                             "total": len(summaries),
                         },
@@ -427,7 +427,7 @@ class ScamLensGUIHandler(BaseHTTPRequestHandler):
                         {
                             "stage": "reading_inbox",
                             "message": f"Reading local email dataset ({resolved.name})...",
-                            "timestamp": time.strftime("%H:%M:%S"),
+                            "timestamp": now_ist_hms(),
                         },
                     )
                     local_reader = LocalEmailReader(resolved)
@@ -438,7 +438,7 @@ class ScamLensGUIHandler(BaseHTTPRequestHandler):
                         {
                             "stage": "inbox_listed",
                             "message": f"Loaded {total} local email(s) for batch forensic scan",
-                            "timestamp": time.strftime("%H:%M:%S"),
+                            "timestamp": now_ist_hms(),
                             "data": {"total": total},
                         },
                     )
@@ -449,7 +449,7 @@ class ScamLensGUIHandler(BaseHTTPRequestHandler):
                                 "stage": "email_parsed",
                                 "message": f"[{idx}/{total}] Parsed email: \"{msg.subject}\" from {msg.sender or msg.sender_email}",
                                 "detail": f"SPF={msg.spf_status.upper()} | DKIM={msg.dkim_status.upper()} | DMARC={msg.dmarc_status.upper()} | {len(msg.extracted_urls)} URL(s)",
-                                "timestamp": time.strftime("%H:%M:%S"),
+                                "timestamp": now_ist_hms(),
                                 "data": {"email": msg.to_dict(), "index": idx, "total": total},
                             },
                         )
@@ -473,7 +473,7 @@ class ScamLensGUIHandler(BaseHTTPRequestHandler):
                     "scan_complete",
                     {
                         "message": "Inbox scan complete.",
-                        "timestamp": time.strftime("%H:%M:%S"),
+                        "timestamp": now_ist_hms(),
                     },
                 )
 

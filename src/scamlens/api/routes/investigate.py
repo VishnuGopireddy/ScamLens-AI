@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import base64
 import tempfile
-import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from scamlens.api.routes.emails import get_gmail_email_message, get_local_email_message
 from scamlens.core.config import get_settings
 from scamlens.core.models import IncidentStage, InvestigationSubmission
+from scamlens.core.time_utils import now_ist_hms
 from scamlens.extractors.email import EmailMessage, parse_raw_email
 from scamlens.investigator.engine import ProgressCallback, ScamInvestigator
 
@@ -125,7 +125,7 @@ def handle_email_investigate_request(
         event: Dict[str, Any] = {
             "stage": stage_name,
             "message": message,
-            "timestamp": time.strftime("%H:%M:%S"),
+            "timestamp": now_ist_hms(),
         }
         if detail:
             event["detail"] = detail

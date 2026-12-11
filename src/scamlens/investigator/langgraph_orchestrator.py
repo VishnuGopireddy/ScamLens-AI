@@ -38,6 +38,7 @@ from scamlens.core.models import (
     InvestigationSubmission,
     SeverityLevel,
 )
+from scamlens.core.time_utils import now_ist_hms, now_ist_iso
 from scamlens.extractors.email import EmailMessage, extract_email_evidence
 from scamlens.extractors.privacy import redact_pii
 from scamlens.extractors.qr import analyze_qr_payload
@@ -138,7 +139,7 @@ def emit_progress(
     payload: Dict[str, Any] = {
         "stage": stage,
         "message": message,
-        "timestamp": time.strftime("%H:%M:%S"),
+        "timestamp": now_ist_hms(),
     }
     if detail:
         payload["detail"] = detail
@@ -372,7 +373,7 @@ def _ingest_prechecks_node(
         provenance.append({
             "target": img_path,
             "service": f"multimodal_vision_{settings.default_ai_provider}",
-            "retrieved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "retrieved_at": now_ist_iso(),
         })
 
     has_content = bool(
@@ -697,7 +698,7 @@ def _tool_worker_node(
                 "target": url,
                 "service": "threat_intelligence",
                 "execution_time_ms": ms,
-                "retrieved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "retrieved_at": now_ist_iso(),
             }],
             "graph_trace": [f"worker[det_url:{url}]: {len(all_url_items)} finding(s) in {ms}ms"],
         }
@@ -782,7 +783,7 @@ def _tool_worker_node(
             "tool": tool_name,
             "arguments": args,
             "execution_time_ms": ms,
-            "retrieved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "retrieved_at": now_ist_iso(),
         }],
         "graph_trace": [f"worker[{tool_name}]: {len(evidence)} finding(s) in {ms}ms"],
     }

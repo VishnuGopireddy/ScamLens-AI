@@ -75,6 +75,8 @@ class TestGUIServerAndStreaming(unittest.TestCase):
         status_js, _, js = self._get("/static/app.js")
         self.assertEqual(status_js, 200)
         self.assertIn("streamSSE", js.decode("utf-8"))
+        self.assertIn("formatIstTime", js.decode("utf-8"))
+        self.assertIn("Asia/Kolkata", js.decode("utf-8"))
 
         _, _, health_raw = self._get("/api/v1/health")
         health = json.loads(health_raw.decode("utf-8"))
@@ -245,6 +247,7 @@ class TestGUIServerAndStreaming(unittest.TestCase):
         complete_ev = next(data for name, data in events if name == "scan_complete")
         self.assertEqual(complete_ev["new_count"], 1)
         self.assertEqual(complete_ev["total"], 2)
+        self.assertTrue(str(complete_ev.get("timestamp", "")).endswith(" IST"))
 
     def test_clear_cache_endpoint_resets_caches(self) -> None:
         from scamlens.api.routes.emails import _GMAIL_PROFILE_CACHE

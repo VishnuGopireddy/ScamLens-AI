@@ -40,6 +40,23 @@
       .replace(/'/g, "&#39;");
   }
 
+  function formatIstTime(date = new Date()) {
+    try {
+      const formatted = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Kolkata",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      }).format(date);
+      return `${formatted} IST`;
+    } catch {
+      const utcMs = date.getTime() + date.getTimezoneOffset() * 60000;
+      const ist = new Date(utcMs + 330 * 60000);
+      return `${ist.toISOString().slice(11, 19)} IST`;
+    }
+  }
+
   function getStrategy() {
     return "orchestrator";
   }
@@ -779,7 +796,7 @@
       if (data.detail) throw new Error(data.detail);
       document.getElementById("localDatasetInfo").textContent = `${data.source} (${data.count} emails)`;
       renderEmailList(data.emails || [], `Local Dataset (${data.source})`, "local");
-      appendStatusEvent({ stage: "inbox_loaded", message: `Loaded ${data.count} emails from ${data.source}`, timestamp: new Date().toTimeString().slice(0, 8) });
+      appendStatusEvent({ stage: "inbox_loaded", message: `Loaded ${data.count} emails from ${data.source}`, timestamp: formatIstTime() });
       if (state.emails.length) {
         renderParsedEmail(state.emails[0]);
       }
@@ -803,7 +820,7 @@
     startLiveTimer();
     const query = getGmailQuery();
     const maxResults = Number(document.getElementById("gmailMaxInput").value || 5);
-    appendStatusEvent({ stage: "reading_gmail", message: `Querying Gmail API (q="${query || "ALL MAIL"}", max=${maxResults})...`, timestamp: new Date().toTimeString().slice(0, 8) });
+    appendStatusEvent({ stage: "reading_gmail", message: `Querying Gmail API (q="${query || "ALL MAIL"}", max=${maxResults})...`, timestamp: formatIstTime() });
 
     try {
       const resp = await fetch(`/api/v1/emails/gmail?query=${encodeURIComponent(query)}&max_results=${maxResults}&include_spam_trash=true`);
@@ -816,7 +833,7 @@
       stopLiveTimer("done");
       const acctLabel = state.gmailConnectedEmail ? ` — ${state.gmailConnectedEmail}` : "";
       renderEmailList(data.emails || [], `Gmail ("${query || "All Mail"}")${acctLabel}`, "gmail");
-      appendStatusEvent({ stage: "gmail_loaded", message: `Fetched and parsed ${data.count} Gmail message(s).`, timestamp: new Date().toTimeString().slice(0, 8) });
+      appendStatusEvent({ stage: "gmail_loaded", message: `Fetched and parsed ${data.count} Gmail message(s).`, timestamp: formatIstTime() });
       if (state.emails.length) {
         renderParsedEmail(state.emails[0]);
       }
@@ -925,7 +942,7 @@
           appendStatusEvent({ stage: "scan_complete", message: ev.message, timestamp: ev.timestamp });
           if (source === "gmail") {
             state.gmailPollNextInSec = GMAIL_POLL_INTERVAL_SEC;
-            state.gmailLastPollNote = `Last scan ${ev.timestamp || new Date().toTimeString().slice(0, 8)} • ${scannedEmails.length} scanned`;
+            state.gmailLastPollNote = `Last scan ${ev.timestamp || formatIstTime()} • ${scannedEmails.length} scanned`;
             updateGmailPollIndicators();
           }
         },
@@ -973,7 +990,7 @@
       appendStatusEvent({
         stage: "cache_cleared",
         message: "Cleared cached emails, scanned IDs, and reloaded backend settings. Click Fetch Inbox to run again.",
-        timestamp: new Date().toTimeString().slice(0, 8),
+        timestamp: formatIstTime(),
       });
       updateGmailPollIndicators();
     } catch (err) {
@@ -1148,7 +1165,7 @@
             stopLiveTimer("done");
             appendStatusEvent({ stage: "scan_complete", message: ev.message, timestamp: ev.timestamp });
           }
-          const ts = ev.timestamp || new Date().toTimeString().slice(0, 8);
+          const ts = ev.timestamp || formatIstTime();
           if (newlyScanned.length > 0) {
             state.gmailNewAlertCount += newlyScanned.length;
             state.gmailLastPollNote = `Last check ${ts} • ${newlyScanned.length} new scanned`;
