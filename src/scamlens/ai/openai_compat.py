@@ -176,7 +176,7 @@ class OpenAICompatibleClient(BaseLLMClient):
         elif self.provider == "vllm":
             self.ca_cert = settings.vllm_ca_cert or settings.custom_ai_ca_cert or os.getenv("VLLM_CA_CERT") or os.getenv("CUSTOM_AI_CA_CERT")
         else:
-            self.ca_cert = os.getenv("CUSTOM_AI_CA_CERT") or os.getenv("SSL_CERT_FILE")
+            self.ca_cert = os.getenv("SSL_CERT_FILE")
 
     def _call_chat_completions(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Perform POST request to /chat/completions endpoint."""
@@ -209,10 +209,11 @@ class OpenAICompatibleClient(BaseLLMClient):
         # SSL context for custom CA certificate or self-signed/private endpoints
         urlopen_kwargs: Dict[str, Any] = {"timeout": 60}
         settings = get_settings()
+        is_self_hosted = self.provider in ("custom", "vllm")
         ca_cert_path = (
             self.ca_cert
-            or getattr(settings, "custom_ai_ca_cert", None)
-            or os.getenv("CUSTOM_AI_CA_CERT")
+            or (getattr(settings, "custom_ai_ca_cert", None) if is_self_hosted else None)
+            or (os.getenv("CUSTOM_AI_CA_CERT") if is_self_hosted else None)
             or os.getenv("SSL_CERT_FILE")
         )
         if ca_cert_path:
@@ -224,7 +225,7 @@ class OpenAICompatibleClient(BaseLLMClient):
                 import ssl
 
                 urlopen_kwargs["context"] = ssl.create_default_context(cafile=str(p))
-        elif endpoint.startswith("https://") and (
+        elif is_self_hosted and endpoint.startswith("https://") and (
             getattr(settings, "custom_ai_insecure_skip_verify", False)
             or os.getenv("CUSTOM_AI_INSECURE_SKIP_VERIFY", "").lower() in ("1", "true", "yes")
         ):
@@ -311,7 +312,7 @@ class OpenAICompatibleClient(BaseLLMClient):
             "response_format": {"type": "json_object"},
         }
 
-        if not self.api_key and self.provider not in ("ollama", "vllm"):
+        if not self.api_key and self.provider not in ("ollama", "vllm", "custom"):
             return {
                 "assessment": "SIMULATED_MOCK",
                 "provider": self.provider,

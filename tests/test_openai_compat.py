@@ -370,6 +370,32 @@ class TestOpenAICompat(unittest.TestCase):
         self.assertNotIn("<think>", result["final_response"])
         self.assertIn("Phishing impersonating LIC.", result["final_response"])
 
+    @patch("urllib.request.urlopen")
+    def test_custom_ca_cert_scoped_to_custom_and_vllm_only(self, mock_urlopen: MagicMock) -> None:
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = json.dumps({
+            "choices": [{"message": {"content": "ok"}}]
+        }).encode("utf-8")
+        mock_urlopen.return_value.__enter__.return_value = mock_resp
+
+        with patch.dict(
+            "os.environ",
+            {"CUSTOM_AI_CA_CERT": "assets/vm04-ca.crt", "SSL_CERT_FILE": ""},
+            clear=False,
+        ):
+            groq_client = OpenAICompatibleClient(api_key="gsk_test", provider="groq")
+            self.assertFalse(groq_client.ca_cert)
+            groq_client.generate_text("hello")
+            self.assertNotIn("context", mock_urlopen.call_args.kwargs)
+
+            custom_client = OpenAICompatibleClient(
+                base_url="https://localhost:8443/v1", api_key="sk_test", provider="custom"
+            )
+            self.assertEqual(custom_client.ca_cert, "assets/vm04-ca.crt")
+            custom_client.generate_text("hello")
+            if Path("assets/vm04-ca.crt").is_file():
+                self.assertIn("context", mock_urlopen.call_args.kwargs)
+
 
 if __name__ == "__main__":
     unittest.main()
