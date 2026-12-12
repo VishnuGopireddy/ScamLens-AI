@@ -348,7 +348,6 @@ class OpenAICompatibleClient(BaseLLMClient):
             headers["Authorization"] = f"Bearer {self.api_key}"
 
         req_data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(endpoint, data=req_data, headers=headers, method="POST")
 
         # SSL context for custom CA certificate or self-signed/private endpoints
         urlopen_kwargs: Dict[str, Any] = {"timeout": 60}
@@ -356,19 +355,42 @@ class OpenAICompatibleClient(BaseLLMClient):
         if ssl_ctx is not None:
             urlopen_kwargs["context"] = ssl_ctx
 
-        try:
-            with urllib.request.urlopen(req, **urlopen_kwargs) as resp:
-                resp_bytes = resp.read()
-                return json.loads(resp_bytes.decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            raise ModelInferenceError(
-                f"{self.provider.upper()} API HTTP error {exc.code} at {endpoint}: {err_body}"
-            ) from exc
-        except Exception as exc:
-            raise ModelInferenceError(
-                f"Failed to communicate with {self.provider.upper()} API at {endpoint}: {exc}"
-            ) from exc
+        max_retries = 2
+        for attempt in range(max_retries + 1):
+            req = urllib.request.Request(endpoint, data=req_data, headers=headers, method="POST")
+            try:
+                with urllib.request.urlopen(req, **urlopen_kwargs) as resp:
+                    resp_bytes = resp.read()
+                    return json.loads(resp_bytes.decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                err_body = exc.read().decode("utf-8", errors="replace")
+                if exc.code == 429 and attempt < max_retries:
+                    delay_s = self._extract_retry_after(exc, err_body, attempt)
+                    time.sleep(delay_s)
+                    continue
+                raise ModelInferenceError(
+                    f"{self.provider.upper()} API HTTP error {exc.code} at {endpoint}: {err_body}"
+                ) from exc
+            except Exception as exc:
+                raise ModelInferenceError(
+                    f"Failed to communicate with {self.provider.upper()} API at {endpoint}: {exc}"
+                ) from exc
+
+    @staticmethod
+    def _extract_retry_after(exc: urllib.error.HTTPError, err_body: str, attempt: int) -> float:
+        """Determine bounded retry wait (seconds) from Retry-After header or Groq error body."""
+        header_val = exc.headers.get("Retry-After") if exc.headers else None
+        if header_val:
+            try:
+                return min(15.0, max(0.5, float(header_val) + 0.25))
+            except ValueError:
+                pass
+        match = re.search(r"try again in\s+(\d+(?:\.\d+)?)\s*(ms|s)", err_body, re.IGNORECASE)
+        if match:
+            val = float(match.group(1))
+            secs = val / 1000.0 if match.group(2).lower() == "ms" else val
+            return min(15.0, max(0.5, secs + 0.25))
+        return min(12.0, 2.0 * (attempt + 1))
 
     def chat_completion(
         self,

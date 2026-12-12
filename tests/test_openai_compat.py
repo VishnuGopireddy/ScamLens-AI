@@ -455,6 +455,39 @@ class TestOpenAICompat(unittest.TestCase):
         self.assertFalse(res_down["reachable"])
         self.assertEqual(res_down["status"], "unreachable")
 
+    @patch("scamlens.ai.openai_compat.time.sleep")
+    @patch("urllib.request.urlopen")
+    def test_http_429_retries_using_groq_try_again_delay(
+        self, mock_urlopen: MagicMock, mock_sleep: MagicMock
+    ) -> None:
+        import io
+        import urllib.error
+
+        err_payload = (
+            b'{"error":{"message":"Rate limit reached... Please try again in 7.86s.","code":"rate_limit_exceeded"}}'
+        )
+        http_429 = urllib.error.HTTPError(
+            url="https://api.groq.com/openai/v1/chat/completions",
+            code=429,
+            msg="Too Many Requests",
+            hdrs={},
+            fp=io.BytesIO(err_payload),
+        )
+        ok_resp = MagicMock()
+        ok_resp.read.return_value = json.dumps({
+            "choices": [{"message": {"content": "Recovered after rate limit"}}]
+        }).encode("utf-8")
+
+        mock_ctx = MagicMock()
+        mock_ctx.__enter__.return_value = ok_resp
+        mock_urlopen.side_effect = [http_429, mock_ctx]
+
+        client = OpenAICompatibleClient(api_key="gsk_test", provider="groq")
+        out = client.generate_text("hello")
+        self.assertEqual(out, "Recovered after rate limit")
+        mock_sleep.assert_called_once()
+        self.assertAlmostEqual(mock_sleep.call_args[0][0], 8.11, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()
