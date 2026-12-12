@@ -11,11 +11,18 @@ from scamlens.api.routes.emails import get_gmail_email_message, get_local_email_
 from scamlens.core.config import get_settings
 from scamlens.core.models import IncidentStage, InvestigationSubmission
 from scamlens.core.time_utils import now_ist_hms
-from scamlens.extractors.email import EmailMessage, parse_raw_email
+from scamlens.extractors.email import EmailAttachment, EmailMessage, parse_raw_email
 from scamlens.investigator.engine import ProgressCallback, ScamInvestigator
 
 _investigator = ScamInvestigator()
 _ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+
+
+def reset_investigator() -> ScamInvestigator:
+    """Recreate the shared ScamInvestigator so updated .env/settings take effect."""
+    global _investigator
+    _investigator = ScamInvestigator()
+    return _investigator
 
 
 def _parse_stage(stage_str: Any) -> IncidentStage:
@@ -70,6 +77,13 @@ def handle_investigate_request(
     on_progress: ProgressCallback = None,
 ) -> Dict[str, Any]:
     """Execute investigation for an incoming payload dictionary."""
+    settings = get_settings()
+    raw_text = payload.get("text")
+    if isinstance(raw_text, str) and len(raw_text) > settings.max_text_input_chars:
+        raise ValueError(
+            f"Submitted text ({len(raw_text)} chars) exceeds {settings.max_text_input_chars} character limit."
+        )
+
     stage = _parse_stage(payload.get("incident_stage", "PRE_ACTION"))
     resolved_strategy = (strategy or payload.get("strategy") or "orchestrator").lower()
 
@@ -109,13 +123,70 @@ def handle_investigate_request(
     return result.to_dict()
 
 
+def _email_from_dict(data: Dict[str, Any]) -> EmailMessage:
+    """Reconstruct an EmailMessage from an already-fetched/parsed email dictionary."""
+    from email.utils import parseaddr
+
+    sender = str(data.get("sender") or "")
+    sender_name = str(data.get("sender_name") or "")
+    sender_email = str(data.get("sender_email") or "")
+    sender_domain = str(data.get("sender_domain") or "")
+    if sender and not sender_email:
+        parsed_name, parsed_addr = parseaddr(sender)
+        sender_name = sender_name or parsed_name
+        sender_email = parsed_addr
+    if sender_email and not sender_domain and "@" in sender_email:
+        sender_domain = sender_email.split("@")[-1].lower()
+
+    reply_to = data.get("reply_to")
+    reply_to_email = data.get("reply_to_email")
+    if reply_to and not reply_to_email:
+        _, reply_to_email = parseaddr(str(reply_to))
+
+    attachments = [
+        EmailAttachment(
+            filename=str(a.get("filename") or "attachment"),
+            mime_type=str(a.get("mime_type") or "application/octet-stream"),
+            size_bytes=int(a.get("size_bytes") or 0),
+        )
+        for a in (data.get("attachments") or [])
+        if isinstance(a, dict)
+    ]
+
+    body_text = str(data.get("email_content") or data.get("body_cleaned") or data.get("body_plain") or "")
+    msg_id = str(data.get("id") or "parsed_email")
+    return EmailMessage(
+        id=msg_id,
+        thread_id=str(data.get("thread_id") or msg_id),
+        subject=str(data.get("subject") or "(No Subject)"),
+        sender=sender,
+        sender_name=sender_name,
+        sender_email=sender_email,
+        sender_domain=sender_domain,
+        recipient=str(data.get("recipient") or ""),
+        cc=str(data.get("cc") or ""),
+        date=str(data.get("date") or data.get("time_of_email") or ""),
+        reply_to=str(reply_to) if reply_to else None,
+        reply_to_email=str(reply_to_email) if reply_to_email else None,
+        spf_status=str(data.get("spf_status") or "unknown").lower(),
+        dkim_status=str(data.get("dkim_status") or "unknown").lower(),
+        dmarc_status=str(data.get("dmarc_status") or "unknown").lower(),
+        body_plain=body_text,
+        body_cleaned=body_text,
+        extracted_urls=[str(u) for u in (data.get("extracted_urls") or []) if u],
+        attachments=attachments,
+    )
+
+
 def handle_email_investigate_request(
     payload: Dict[str, Any],
     strategy: Optional[str] = None,
     on_progress: ProgressCallback = None,
 ) -> Dict[str, Any]:
-    """Read, parse, and investigate an email from local dataset, Gmail, or raw MIME text."""
-    source = str(payload.get("source") or "local").lower()
+    """Read, parse, and investigate an email from parsed payload, local dataset, Gmail, or raw MIME text."""
+    source = str(payload.get("source") or "").strip().lower()
+    if not source:
+        raise ValueError("'source' is required ('parsed', 'gmail', 'local', or 'raw').")
     stage = _parse_stage(payload.get("incident_stage", "PRE_ACTION"))
     resolved_strategy = (strategy or payload.get("strategy") or "orchestrator").lower()
 
@@ -134,7 +205,12 @@ def handle_email_investigate_request(
         on_progress(event)
 
     email_msg: EmailMessage
-    if source == "local":
+    if source == "parsed":
+        email_dict = payload.get("email")
+        if not isinstance(email_dict, dict):
+            raise ValueError("'email' object is required when source='parsed'.")
+        email_msg = _email_from_dict(email_dict)
+    elif source == "local":
         email_id = str(payload.get("email_id") or "").strip()
         if not email_id:
             raise ValueError("'email_id' is required when source='local'.")
@@ -160,7 +236,9 @@ def handle_email_investigate_request(
         _emit("reading_email", "Reading submitted RFC 5322 / .eml raw message...")
         email_msg = parse_raw_email(raw_eml, msg_id=payload.get("email_id") or "raw_ui_email")
     else:
-        raise ValueError(f"Unsupported email source '{source}'. Expected 'local', 'gmail', or 'raw'.")
+        raise ValueError(
+            f"Unsupported email source '{source}'. Expected 'parsed', 'gmail', 'local', or 'raw'."
+        )
 
     _emit(
         "email_parsed",

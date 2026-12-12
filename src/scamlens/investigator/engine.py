@@ -166,6 +166,7 @@ class ScamInvestigator:
             "followup_tasks": [],
             "iteration": 0,
             "llm_narrative": "",
+            "llm_assessment": None,
         }
         final_state = self.graph.invoke(
             initial_state,

@@ -70,18 +70,28 @@ class TestGUIServerAndStreaming(unittest.TestCase):
         status, ctype, html = self._get("/")
         self.assertEqual(status, 200)
         self.assertIn("text/html", ctype)
-        self.assertIn("ScamLens-AI", html.decode("utf-8"))
+        html_str = html.decode("utf-8")
+        self.assertIn("ScamLens-AI", html_str)
+        self.assertIn("executionModeBanner", html_str)
+        self.assertIn("verdictSourcePill", html_str)
+        self.assertIn('maxlength="10000"', html_str)
 
         status_js, _, js = self._get("/static/app.js")
         self.assertEqual(status_js, 200)
-        self.assertIn("streamSSE", js.decode("utf-8"))
-        self.assertIn("formatIstTime", js.decode("utf-8"))
-        self.assertIn("Asia/Kolkata", js.decode("utf-8"))
+        js_str = js.decode("utf-8")
+        self.assertIn("streamSSE", js_str)
+        self.assertIn("formatIstTime", js_str)
+        self.assertIn("Asia/Kolkata", js_str)
+        self.assertIn("resolveExecutionMeta", js_str)
+        self.assertIn("setScanningBusy", js_str)
 
         _, _, health_raw = self._get("/api/v1/health")
         health = json.loads(health_raw.decode("utf-8"))
         self.assertEqual(health["status"], "healthy")
         self.assertIn("ai_provider", health)
+        self.assertIn("ai_reachability", health)
+        self.assertIn("reachable", health["ai_reachability"])
+        self.assertTrue(health["ai_reachability"].get("zero_token_check"))
 
         _, _, samples_raw = self._get("/api/v1/samples")
         samples = json.loads(samples_raw.decode("utf-8"))
@@ -188,6 +198,12 @@ class TestGUIServerAndStreaming(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         events = _parse_sse(raw.decode("utf-8"))
+        event_names = [name for name, _ in events]
+        self.assertIn("emails_loaded", event_names)
+        self.assertLess(event_names.index("emails_loaded"), event_names.index("email_result"))
+        loaded_ev = next(data for name, data in events if name == "emails_loaded")
+        self.assertEqual(loaded_ev["total"], 2)
+        self.assertEqual(len(loaded_ev["emails"]), 2)
         email_results = [data for name, data in events if name == "email_result"]
         self.assertEqual(len(email_results), 2)
         self.assertTrue(any(name == "scan_complete" for name, _ in events))
@@ -248,6 +264,86 @@ class TestGUIServerAndStreaming(unittest.TestCase):
         self.assertEqual(complete_ev["new_count"], 1)
         self.assertEqual(complete_ev["total"], 2)
         self.assertTrue(str(complete_ev.get("timestamp", "")).endswith(" IST"))
+
+    def test_parsed_email_stream_skips_local_and_gmail_id_lookups(self) -> None:
+        from unittest.mock import patch
+
+        parsed_gmail_email = {
+            "id": "1a26810eb6e30b7e",
+            "thread_id": "1a26810eb6e30b7e",
+            "subject": "Urgent SBI KYC Update",
+            "sender": "SBI Alert <alert@sbi-fake-kyc.xyz>",
+            "sender_email": "alert@sbi-fake-kyc.xyz",
+            "sender_domain": "sbi-fake-kyc.xyz",
+            "spf_status": "fail",
+            "dkim_status": "fail",
+            "dmarc_status": "fail",
+            "email_content": "Your SBI account will be blocked. Update at http://sbi-fake-kyc.xyz/login",
+            "extracted_urls": ["http://sbi-fake-kyc.xyz/login"],
+            "attachments": [],
+        }
+
+        with (
+            patch(
+                "scamlens.api.routes.investigate.get_local_email_message",
+                side_effect=AssertionError("local dataset must not be queried"),
+            ),
+            patch(
+                "scamlens.api.routes.investigate.get_gmail_email_message",
+                side_effect=AssertionError("gmail ID lookup must not be called"),
+            ),
+        ):
+            status, _, raw = self._post_json(
+                "/api/v1/investigate/email/stream",
+                {"source": "parsed", "email": parsed_gmail_email},
+            )
+
+        self.assertEqual(status, 200)
+        events = _parse_sse(raw.decode("utf-8"))
+        result_ev = next(data for name, data in events if name == "result")
+        self.assertEqual(result_ev["email"]["id"], "1a26810eb6e30b7e")
+        self.assertEqual(result_ev["investigation"]["verdict"], "Likely scam")
+        self.assertTrue(
+            any("execution_mode" in p and "scoring_mode" in p for p in result_ev["investigation"]["provenance"])
+        )
+
+    def test_cors_and_payload_size_and_text_limit_guards(self) -> None:
+        import urllib.error
+
+        # 1. Loopback Origin is echoed; untrusted external Origin is not allowed
+        req_ok = urllib.request.Request(
+            f"{self.base_url}/api/v1/health",
+            headers={"Origin": "http://localhost:8080"},
+        )
+        with urllib.request.urlopen(req_ok, timeout=10) as resp:
+            self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "http://localhost:8080")
+
+        req_evil = urllib.request.Request(
+            f"{self.base_url}/api/v1/health",
+            headers={"Origin": "https://evil.example"},
+        )
+        with urllib.request.urlopen(req_evil, timeout=10) as resp:
+            self.assertIsNone(resp.headers.get("Access-Control-Allow-Origin"))
+
+        # 2. Oversized Content-Length is rejected with HTTP 413 without allocating payload
+        req_huge = urllib.request.Request(
+            f"{self.base_url}/api/v1/investigate",
+            data=b"{}",
+            headers={"Content-Type": "application/json", "Content-Length": str(40 * 1024 * 1024)},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx_413:
+            urllib.request.urlopen(req_huge, timeout=10)
+        self.assertEqual(ctx_413.exception.code, 413)
+        ctx_413.exception.close()
+
+        # 3. Text exceeding MAX_TEXT_INPUT_CHARS returns HTTP 400
+        with self.assertRaises(urllib.error.HTTPError) as ctx_400:
+            self._post_json("/api/v1/investigate", {"text": "A" * 10005})
+        self.assertEqual(ctx_400.exception.code, 400)
+        err_body = ctx_400.exception.read().decode("utf-8")
+        ctx_400.exception.close()
+        self.assertIn("character limit", err_body)
 
     def test_clear_cache_endpoint_resets_caches(self) -> None:
         from scamlens.api.routes.emails import _GMAIL_PROFILE_CACHE

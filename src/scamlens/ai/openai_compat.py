@@ -178,6 +178,150 @@ class OpenAICompatibleClient(BaseLLMClient):
         else:
             self.ca_cert = os.getenv("SSL_CERT_FILE")
 
+    def _build_ssl_context(self, endpoint: str) -> Optional[Any]:
+        """Build SSL context for custom/vLLM self-signed certs, or None for default trust store."""
+        settings = get_settings()
+        is_self_hosted = self.provider in ("custom", "vllm")
+        ca_cert_path = (
+            self.ca_cert
+            or (getattr(settings, "custom_ai_ca_cert", None) if is_self_hosted else None)
+            or (os.getenv("CUSTOM_AI_CA_CERT") if is_self_hosted else None)
+            or os.getenv("SSL_CERT_FILE")
+        )
+        if ca_cert_path:
+            p = Path(ca_cert_path)
+            if not p.is_absolute():
+                _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+                p = (_PROJECT_ROOT / p).resolve()
+            if p.is_file():
+                import ssl
+
+                return ssl.create_default_context(cafile=str(p))
+        elif is_self_hosted and endpoint.startswith("https://") and (
+            getattr(settings, "custom_ai_insecure_skip_verify", False)
+            or os.getenv("CUSTOM_AI_INSECURE_SKIP_VERIFY", "").lower() in ("1", "true", "yes")
+        ):
+            import ssl
+
+            return ssl._create_unverified_context()
+        return None
+
+    def check_reachability(self, timeout: float = 2.5) -> Dict[str, Any]:
+        """Verify endpoint reachability and auth via GET /models (0 tokens, no LLM inference)."""
+        checked_at = time.strftime("%H:%M:%S")
+        try:
+            from scamlens.core.time_utils import now_ist_hms
+
+            checked_at = now_ist_hms()
+        except Exception:
+            pass
+
+        if not self.base_url:
+            return {
+                "reachable": False,
+                "status": "unconfigured",
+                "label": "Not Configured",
+                "detail": f"No base URL configured for provider '{self.provider}'.",
+                "checked_at": checked_at,
+                "zero_token_check": True,
+            }
+
+        if not self.api_key and self.provider not in ("ollama", "vllm", "custom"):
+            return {
+                "reachable": False,
+                "status": "no_key",
+                "label": "No API Key (Mock)",
+                "detail": f"Configure {self.provider.upper()}_API_KEY for live inference.",
+                "checked_at": checked_at,
+                "zero_token_check": True,
+            }
+
+        endpoint = f"{self.base_url}/models"
+        headers = {"User-Agent": "ScamLens-AI/0.1.0"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+
+        req = urllib.request.Request(endpoint, headers=headers, method="GET")
+        urlopen_kwargs: Dict[str, Any] = {"timeout": timeout}
+        ssl_ctx = self._build_ssl_context(endpoint)
+        if ssl_ctx is not None:
+            urlopen_kwargs["context"] = ssl_ctx
+
+        t0 = time.perf_counter()
+        try:
+            with urllib.request.urlopen(req, **urlopen_kwargs) as resp:
+                latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                body = resp.read().decode("utf-8", errors="replace")
+                model_found: Optional[bool] = None
+                try:
+                    parsed = json.loads(body)
+                    items = parsed.get("data") if isinstance(parsed, dict) else None
+                    if isinstance(items, list):
+                        ids = {str(m.get("id", "")) for m in items if isinstance(m, dict)}
+                        model_found = self.model in ids
+                except Exception:
+                    pass
+                detail = f"GET {endpoint} -> HTTP {resp.status} ({latency_ms} ms, 0 tokens)"
+                if model_found is False:
+                    detail += f" — note: '{self.model}' not in /models list"
+                return {
+                    "reachable": True,
+                    "status": "online",
+                    "label": "Online",
+                    "status_code": resp.status,
+                    "latency_ms": latency_ms,
+                    "model_found": model_found,
+                    "detail": detail,
+                    "checked_at": checked_at,
+                    "zero_token_check": True,
+                }
+        except urllib.error.HTTPError as exc:
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            if exc.code in (401, 403):
+                return {
+                    "reachable": False,
+                    "status": "auth_error",
+                    "label": f"Auth Error ({exc.code})",
+                    "status_code": exc.code,
+                    "latency_ms": latency_ms,
+                    "detail": f"GET {endpoint} -> HTTP {exc.code} Unauthorized/Forbidden",
+                    "checked_at": checked_at,
+                    "zero_token_check": True,
+                }
+            if exc.code in (404, 405):
+                # Some minimal OpenAI proxies omit /models while /chat/completions works
+                return {
+                    "reachable": True,
+                    "status": "online",
+                    "label": "Reachable",
+                    "status_code": exc.code,
+                    "latency_ms": latency_ms,
+                    "detail": f"Endpoint responded (HTTP {exc.code} on /models; {latency_ms} ms, 0 tokens)",
+                    "checked_at": checked_at,
+                    "zero_token_check": True,
+                }
+            return {
+                "reachable": False,
+                "status": "error",
+                "label": f"HTTP {exc.code}",
+                "status_code": exc.code,
+                "latency_ms": latency_ms,
+                "detail": f"GET {endpoint} -> HTTP {exc.code}",
+                "checked_at": checked_at,
+                "zero_token_check": True,
+            }
+        except Exception as exc:
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            return {
+                "reachable": False,
+                "status": "unreachable",
+                "label": "Unreachable",
+                "latency_ms": latency_ms,
+                "detail": f"GET {endpoint} failed: {exc}",
+                "checked_at": checked_at,
+                "zero_token_check": True,
+            }
+
     def _call_chat_completions(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Perform POST request to /chat/completions endpoint."""
         endpoint = f"{self.base_url}/chat/completions"
@@ -208,30 +352,9 @@ class OpenAICompatibleClient(BaseLLMClient):
 
         # SSL context for custom CA certificate or self-signed/private endpoints
         urlopen_kwargs: Dict[str, Any] = {"timeout": 60}
-        settings = get_settings()
-        is_self_hosted = self.provider in ("custom", "vllm")
-        ca_cert_path = (
-            self.ca_cert
-            or (getattr(settings, "custom_ai_ca_cert", None) if is_self_hosted else None)
-            or (os.getenv("CUSTOM_AI_CA_CERT") if is_self_hosted else None)
-            or os.getenv("SSL_CERT_FILE")
-        )
-        if ca_cert_path:
-            p = Path(ca_cert_path)
-            if not p.is_absolute():
-                _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
-                p = (_PROJECT_ROOT / p).resolve()
-            if p.is_file():
-                import ssl
-
-                urlopen_kwargs["context"] = ssl.create_default_context(cafile=str(p))
-        elif is_self_hosted and endpoint.startswith("https://") and (
-            getattr(settings, "custom_ai_insecure_skip_verify", False)
-            or os.getenv("CUSTOM_AI_INSECURE_SKIP_VERIFY", "").lower() in ("1", "true", "yes")
-        ):
-            import ssl
-
-            urlopen_kwargs["context"] = ssl._create_unverified_context()
+        ssl_ctx = self._build_ssl_context(endpoint)
+        if ssl_ctx is not None:
+            urlopen_kwargs["context"] = ssl_ctx
 
         try:
             with urllib.request.urlopen(req, **urlopen_kwargs) as resp:

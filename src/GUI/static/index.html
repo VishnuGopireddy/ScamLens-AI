@@ -59,7 +59,7 @@
           <form id="investigateForm" class="stack-form">
             <div class="field">
               <label for="inputText">Message / SMS / WhatsApp / Offer Text</label>
-              <textarea id="inputText" rows="5" placeholder="Paste suspicious message text here... (OTPs, cards, passwords & phone numbers are automatically sanitized by Privacy Guard)"></textarea>
+              <textarea id="inputText" rows="5" maxlength="10000" placeholder="Paste suspicious message text here... (OTPs, cards, passwords & phone numbers are automatically sanitized by Privacy Guard)"></textarea>
               <div class="field-meta"><span id="charCount">0</span> / 10,000 chars</div>
             </div>
 
@@ -163,7 +163,7 @@
                 </div>
               </div>
               <div class="toolbar-actions gmail-actions-row">
-                <button type="button" class="btn btn-secondary" id="fetchGmailBtn">Fetch Inbox</button>
+                <button type="button" class="btn btn-secondary" id="fetchGmailBtn" title="Fetch latest Gmail messages and automatically compute verdicts">Fetch &amp; Scan Inbox</button>
                 <button type="button" class="btn btn-primary" id="scanGmailInboxBtn">Live Scan Inbox</button>
                 <button type="button" class="btn btn-ghost" id="clearCacheBtn" title="Clear cached emails, scanned IDs, and reload config so the next fetch re-runs the orchestrator">Clear Cache</button>
               </div>
@@ -362,9 +362,9 @@
               <rect x="692" y="64" width="158" height="108" rx="10" fill="#162540" stroke="#38bdf8" stroke-width="2" />
               <text x="771" y="88" text-anchor="middle" fill="#38bdf8" font-size="11" font-weight="700">FAN-IN + SYNTHESIS</text>
               <text x="771" y="108" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">Evaluator &amp; LLM</text>
-              <text x="771" y="128" text-anchor="middle" fill="#cbd5e1" font-size="10">Brand RAG coverage</text>
-              <text x="771" y="143" text-anchor="middle" fill="#cbd5e1" font-size="10">+ Turn 2 synthesis</text>
-              <text x="771" y="159" text-anchor="middle" fill="#7dd3fc" font-size="10">(No score guessing)</text>
+              <text x="771" y="128" text-anchor="middle" fill="#cbd5e1" font-size="10">Brand RAG + Eval forward</text>
+              <text x="771" y="143" text-anchor="middle" fill="#cbd5e1" font-size="10">+ Turn 2 JSON synthesis</text>
+              <text x="771" y="159" text-anchor="middle" fill="#7dd3fc" font-size="10">(Structured assessment)</text>
             </g>
 
             <!-- Arrow Send() Pool -> Evaluator/Synthesis -->
@@ -378,16 +378,16 @@
             </g>
             <path d="M307,172 L307,262" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrowAmber)" />
 
-            <!-- Deterministic Scorer & Recommender -->
+            <!-- Guardrailed Scorer & Recommender -->
             <g class="svg-node" data-diag-comp="scorer">
               <rect x="896" y="64" width="206" height="156" rx="10" fill="#121a28" stroke="#22c55e" stroke-width="1.8" />
-              <text x="999" y="88" text-anchor="middle" fill="#86efac" font-size="11" font-weight="700">DETERMINISTIC GUARDRAIL</text>
+              <text x="999" y="88" text-anchor="middle" fill="#86efac" font-size="11" font-weight="700">GUARDRAILED SCORER</text>
               <text x="999" y="109" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">Scorer &amp; Verdict</text>
               <text x="999" y="130" text-anchor="middle" fill="#cbd5e1" font-size="10">Deduplicate EvidenceItems</text>
-              <text x="999" y="146" text-anchor="middle" fill="#cbd5e1" font-size="10">scorer.py (0-100 calibrated)</text>
+              <text x="999" y="146" text-anchor="middle" fill="#cbd5e1" font-size="10">LLM JSON + Floor Guardrails</text>
               <text x="999" y="162" text-anchor="middle" fill="#cbd5e1" font-size="10">recommend.py (PRE/POST)</text>
               <text x="999" y="184" text-anchor="middle" fill="#86efac" font-size="10" font-weight="700">Final InvestigationResult</text>
-              <text x="999" y="200" text-anchor="middle" fill="#93a4bf" font-size="9.5">+ SSE Live Status Stream</text>
+              <text x="999" y="200" text-anchor="middle" fill="#93a4bf" font-size="9.5">+ IST SSE Live Stream</text>
             </g>
 
             <!-- Arrows to Deterministic Scorer -->
@@ -404,7 +404,7 @@
             <g class="svg-node" data-diag-comp="gui_sse">
               <rect x="650" y="348" width="452" height="56" rx="10" fill="#121a28" stroke="#2a3954" stroke-width="1.4" />
               <text x="876" y="371" text-anchor="middle" fill="#7dd3fc" font-size="11" font-weight="700">LIVE OBSERVABILITY &amp; OUTPUT</text>
-              <text x="876" y="389" text-anchor="middle" fill="#93a4bf" font-size="10">SSE Status Events (orchestrator_turn, tool_done, scoring, completed) &bull; Provenance</text>
+              <text x="876" y="389" text-anchor="middle" fill="#93a4bf" font-size="10">IST SSE Events &bull; 0-Token /models Health Probe &bull; Provenance</text>
             </g>
           </svg>
         </div>
@@ -461,9 +461,14 @@
           <strong>URGENT POST-HARM ACTION REQUIRED:</strong> Immediately contact your bank or call National Cybercrime Helpline <strong>1930</strong> and file at <a href="https://cybercrime.gov.in" target="_blank" rel="noopener">cybercrime.gov.in</a>.
         </div>
 
+        <div id="executionModeBanner" class="info-banner hidden"></div>
+
         <div class="verdict-header">
           <div class="verdict-main">
-            <span class="verdict-badge" id="verdictBadge">Verdict</span>
+            <div class="verdict-badge-row">
+              <span class="verdict-badge" id="verdictBadge">Verdict</span>
+              <span class="pill pill-muted" id="verdictSourcePill">Mode: Unknown</span>
+            </div>
             <p class="report-headline" id="reportHeadline"></p>
           </div>
           <div class="score-widgets">

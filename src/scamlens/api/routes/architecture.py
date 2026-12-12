@@ -142,22 +142,23 @@ def get_architecture_details() -> Dict[str, Any]:
             "module": "src/scamlens/investigator/engine.py + src/scamlens/investigator/langgraph_orchestrator.py",
             "summary": (
                 "Executes a compiled LangGraph StateGraph orchestrating LLM tool planning, dynamic Send() parallel "
-                "fan-out across forensic workers, operator.add fan-in reducers, an Evaluator-Reflector brand RAG loop, "
-                "and forced Turn 2 narrative synthesis."
+                "fan-out across forensic workers, operator.add fan-in reducers, an Evaluator-Reflector brand RAG loop "
+                "(forwarded to Turn 2), and structured Turn 2 JSON synthesis with deterministic guardrails."
             ),
             "highlights": [
                 "Node 1 (ingest_prechecks): Runs pre-redaction contact checks, redact_pii(), POST_ACTION tracking, URL extraction, and vision analysis.",
                 "Node 2 (planner): Turn 1 LLM selects parallel tools from SCAMLENS_TOOLS (or builds per-vector deterministic tasks if offline/unreachable).",
                 "Dynamic Send() Fan-Out: Conditional edge spawns N concurrent tool_worker instances via LangGraph Send('tool_worker', {'task': t}).",
                 "Reducer Fan-In: Annotated[List[EvidenceItem], operator.add] & tool_records merge worker results without shared-state races.",
-                "Evaluator Loop & Turn 2 Synthesis: evaluator verifies claimed brand RAG coverage via Send(), then synthesize runs Turn 2 (tools=None) before deterministic scoring.",
+                "Evaluator Loop & Turn 2 JSON Synthesis: evaluator verifies claimed brand RAG coverage via Send(), forwards RAG outputs to Turn 2 (response_format=json_object), and finalize applies deterministic security floors.",
             ],
             "details": {
                 "engine": "langgraph.graph.StateGraph + langgraph.types.Send",
                 "max_turns": 2,
                 "parallel_tools": True,
                 "fan_in_reducer": "Annotated[List[EvidenceItem], operator.add]",
-                "evaluator_loop": "verify_brand_official_domain follow-up Send() when claimed brand lacks RAG verification",
+                "evaluator_loop": "verify_brand_official_domain follow-up Send() forwarded into Turn 2 synthesis context",
+                "turn2_synthesis": "Structured JSON {verdict, risk_score, confidence, summary, uncertainties} with plain-text fallback",
                 "url_prompt_cap": "Up to 12 URLs (max 2 per distinct hostname) in build_orchestrator_prompt()",
                 "fallback_triggers": [
                     "Client lacks chat_completion()",
@@ -179,7 +180,7 @@ def get_architecture_details() -> Dict[str, Any]:
             ),
             "highlights": [
                 "Unified dual-return pattern: execute_tool_with_evidence() returns (serializable_json, List[EvidenceItem]).",
-                "Zero score hallucination: Tools emit typed EvidenceItems with verified vs heuristic provenance.",
+                "Evidence grounding: Tools emit typed EvidenceItems with verified vs heuristic provenance before Turn 2 synthesis and floor checks.",
                 "Supports parallel execution across URL structure, WHOIS/RDAP age, VirusTotal, brand registry, QR/UPI, text, email headers, and contact channels.",
             ],
             "details": {
@@ -240,7 +241,7 @@ def get_architecture_details() -> Dict[str, Any]:
                 "while maintaining strict epistemic humility."
             ),
             "highlights": [
-                "ICANN RDAP: Normalizes subdomains to apex domains and inspects registration age (<30d HIGH, <90d MEDIUM) & 404 status.",
+                "ICANN RDAP & WhoisXML: Normalizes subdomains to apex domains, inspects age (<30d HIGH, <90d MEDIUM) & 404 status, and circuit-breaks WhoisXML 401/403 onto RDAP.",
                 "VirusTotal API v3: Multi-engine vendor consensus across 70+ scanners (or deterministic offline mock mode).",
                 "RegionalKnowledgeBase: Verifies official bank/gov domains, SMS headers, UPI rules, and helpline 1930.",
             ],
@@ -252,22 +253,24 @@ def get_architecture_details() -> Dict[str, Any]:
         {
             "id": "scorer",
             "step": "06",
-            "title": "Deterministic Scorer & Recommender",
-            "subtitle": "Calibrated 0-100 Risk Scoring & Stage Guidance",
+            "title": "Guardrailed Scorer & Recommender",
+            "subtitle": "LLM JSON Assessment + Deterministic Security Floors",
             "badge": "GUARDRAIL",
             "module": "src/scamlens/investigator/scorer.py + recommend.py",
             "summary": (
-                "Deduplicates all EvidenceItems from pre-checks and orchestrator tools, computes an objective 0-100 risk score, "
-                "and selects stage-appropriate actions."
+                "Deduplicates all EvidenceItems, applies deterministic security floors to Turn 2 LLM JSON scores "
+                "(or falls back to deterministic sum-of-weights when offline), and selects stage-appropriate actions."
             ),
             "highlights": [
-                "Severity Weights: INFO=0, LOW=10, MEDIUM=25, HIGH=45, CRITICAL=80 (summed & capped at 100).",
-                "Verdict Thresholds: CRITICAL or score >= 70 or >= 2 HIGH -> 'Likely scam'; score >= 35 or 1 HIGH -> 'Suspicious'; empty -> 'Insufficient evidence'.",
+                "LLM Guardrailed Mode (apply_guardrails_to_llm_assessment): Accepts LLM contextual score/verdict while enforcing hard floors (>=75 for CRITICAL, >=70 for 2+ HIGH, >=35 for 1 HIGH) against prompt injection.",
+                "Deterministic Fallback (calculate_risk_and_verdict): Sums weights INFO=0, LOW=10, MEDIUM=25, HIGH=45, CRITICAL=80 (capped at 100) when LLM is offline or returns plain text.",
                 "Deduplication Key: (category, source, summary) prevents double-counting when both pre-checks and orchestrator tools inspect the same signal.",
-                "Stage-Aware Actions: POST_ACTION prioritizes calling 1930, freezing bank transactions, changing passwords, and preserving UTR/chat evidence.",
+                "Stage-Aware Actions (always deterministic): POST_ACTION prioritizes calling 1930, freezing bank transactions, changing passwords, and preserving UTR/chat evidence.",
             ],
             "details": {
-                "weights": {"INFO": 0, "LOW": 10, "MEDIUM": 25, "HIGH": 45, "CRITICAL": 80},
+                "scoring_modes": ["llm_guardrailed", "llm_guardrailed_floored", "deterministic_scorer"],
+                "security_floors": {"CRITICAL": 75, "2+_HIGH": 70, "1_HIGH": 35},
+                "fallback_weights": {"INFO": 0, "LOW": 10, "MEDIUM": 25, "HIGH": 45, "CRITICAL": 80},
                 "verdicts": [
                     "Likely scam",
                     "Suspicious — further verification needed",
@@ -280,17 +283,17 @@ def get_architecture_details() -> Dict[str, Any]:
             "id": "gui_sse",
             "step": "07",
             "title": "Live SSE Streaming & Web GUI",
-            "subtitle": "Zero-Dependency HTTP + Server-Sent Events",
+            "subtitle": "Zero-Dependency HTTP + Server-Sent Events (IST)",
             "badge": "INTERFACE",
             "module": "src/GUI/server.py + src/GUI/static/{index.html,app.js,styles.css}",
             "summary": (
-                "Streams real-time investigation progress events (reading email, parsed email snapshot, per-URL checks, "
-                "orchestrator tool completions, scoring, final verdict) over HTTP SSE."
+                "Streams real-time investigation progress events in IST (Asia/Kolkata) over HTTP SSE and probes "
+                "AI endpoint reachability with zero-token GET /models checks."
             ),
             "highlights": [
-                "Built on stdlib ThreadingHTTPServer with queue-backed SSE streaming and 15s keepalives.",
-                "Mirrors core REST handlers in src/scamlens/api/main.py for FastAPI compatibility.",
-                "Supports single multimodal investigations, raw .eml / local dataset / live Gmail triage, and live batch inbox scans.",
+                "Built on stdlib ThreadingHTTPServer with queue-backed SSE streaming, IST timestamps, and 15s keepalives.",
+                "Zero-token AI health probe (GET /models) updates the color-coded top-bar AI status pill without LLM calls.",
+                "Clear Cache resets email caches, health reachability cache, .env settings, and the shared ScamInvestigator instance.",
             ],
             "details": {
                 "sse_endpoints": [
@@ -298,6 +301,8 @@ def get_architecture_details() -> Dict[str, Any]:
                     "POST /api/v1/investigate/email/stream",
                     "POST /api/v1/emails/scan/stream",
                 ],
+                "health_probe": "GET /api/v1/health (?refresh=1) -> OpenAICompatibleClient.check_reachability() via GET /models (0 tokens)",
+                "timezone": "IST (Asia/Kolkata, UTC+05:30)",
             },
         },
     ]
@@ -312,6 +317,7 @@ def get_architecture_details() -> Dict[str, Any]:
             "parallel_tools": True,
             "fan_in_reducer": "operator.add",
             "evaluator_loop": True,
+            "scoring_modes": ["llm_guardrailed", "llm_guardrailed_floored", "deterministic_scorer"],
             "system_prompt": orchestrator_cfg.get("system_prompt", ""),
             "synthesis_prompt": orchestrator_cfg.get("synthesis_prompt", ""),
         },

@@ -71,8 +71,8 @@ def create_app():
 
     @app.get("/health")
     @app.get("/api/v1/health")
-    def health():
-        return health_check()
+    def health(refresh: bool = False):
+        return health_check(force_refresh=refresh)
 
     @app.get("/api/v1/samples")
     def samples():

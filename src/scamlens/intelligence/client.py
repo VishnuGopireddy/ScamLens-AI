@@ -13,6 +13,7 @@ import base64
 from datetime import datetime, timezone
 import logging
 import re
+import threading
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
@@ -22,6 +23,9 @@ from scamlens.core.config import get_settings
 from scamlens.core.models import EvidenceCategory, EvidenceItem, SeverityLevel
 
 logger = logging.getLogger(__name__)
+
+_WHOISXML_LOCK = threading.Lock()
+_REJECTED_WHOISXML_KEYS: set[str] = set()
 
 _SECOND_LEVEL_CCTLDS = {
     "co.in", "gov.in", "org.in", "net.in", "ac.in", "edu.in", "nic.in", "res.in",
@@ -101,6 +105,7 @@ class ThreatIntelligenceClient:
         )
         self.vt_api_key = self.settings.virustotal_api_key
         self.whoisxml_api_key = self.settings.whoisxml_api_key
+        self._whoisxml_auth_failed = False
 
     def _build_domain_age_finding(
         self,
@@ -153,8 +158,12 @@ class ThreatIntelligenceClient:
 
     def _query_whoisxml(self, domain: str, query_domain: str) -> Optional[List[EvidenceItem]]:
         """Query WhoisXML WhoisService API for domain registration age and registrar."""
-        if not self.whoisxml_api_key:
+        if not self.whoisxml_api_key or self._whoisxml_auth_failed:
             return None
+        with _WHOISXML_LOCK:
+            if self.whoisxml_api_key in _REJECTED_WHOISXML_KEYS:
+                self._whoisxml_auth_failed = True
+                return None
         try:
             with httpx.Client(timeout=10.0) as client:
                 resp = client.get(
@@ -165,6 +174,17 @@ class ThreatIntelligenceClient:
                         "outputFormat": "JSON",
                     },
                 )
+            if resp.status_code in (401, 403):
+                with _WHOISXML_LOCK:
+                    already_logged = self.whoisxml_api_key in _REJECTED_WHOISXML_KEYS
+                    _REJECTED_WHOISXML_KEYS.add(self.whoisxml_api_key)
+                self._whoisxml_auth_failed = True
+                if not already_logged:
+                    logger.warning(
+                        "WhoisXML API key rejected (HTTP %s); disabling WhoisXML and falling back to ICANN RDAP.",
+                        resp.status_code,
+                    )
+                return None
             if resp.status_code != 200:
                 logger.warning("WhoisXML query HTTP %s for %s", resp.status_code, query_domain)
                 return None

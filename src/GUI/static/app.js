@@ -8,6 +8,9 @@
     activeEmailSource: "local",
     uploadedImages: [], // [{ filename, data_base64, previewUrl }]
     emails: [],
+    emailsBySource: { local: [], gmail: [] },
+    loadedSources: { local: false, gmail: false },
+    emailListLabels: { local: "Local Dataset", gmail: "Live Gmail" },
     selectedEmail: null,
     samples: [],
     architecture: null,
@@ -54,6 +57,28 @@
       const utcMs = date.getTime() + date.getTimezoneOffset() * 60000;
       const ist = new Date(utcMs + 330 * 60000);
       return `${ist.toISOString().slice(11, 19)} IST`;
+    }
+  }
+
+  function formatIstDateTime(rawDate) {
+    if (!rawDate) return "Unknown time";
+    const parsed = new Date(rawDate);
+    if (Number.isNaN(parsed.getTime())) return String(rawDate);
+    try {
+      const formatted = new Intl.DateTimeFormat("en-IN", {
+        timeZone: "Asia/Kolkata",
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      }).format(parsed);
+      return `${formatted} IST`;
+    } catch {
+      const ist = new Date(parsed.getTime() + 330 * 60000);
+      return `${ist.toISOString().replace("T", " ").slice(0, 19)} IST`;
     }
   }
 
@@ -383,6 +408,72 @@
     }).join("");
   }
 
+  function resolveExecutionMeta(result) {
+    const prov = (result && result.provenance) || [];
+    const scoreEntry = [...prov].reverse().find((p) => p && ("scoring_mode" in p || "execution_mode" in p)) || {};
+    const fallbackEntry = [...prov].reverse().find((p) => p && p.strategy === "orchestrator_deterministic_fallback");
+    const execMode = scoreEntry.execution_mode || (fallbackEntry ? "deterministic_fallback" : "llm");
+    const scoringMode = scoreEntry.scoring_mode || "deterministic_scorer";
+    const aiLabel = scoreEntry.ai_provider
+      ? `${scoreEntry.ai_provider}${scoreEntry.ai_model ? `/${scoreEntry.ai_model}` : ""}`
+      : "LLM";
+    const fallbackReason = fallbackEntry && fallbackEntry.reason ? String(fallbackEntry.reason) : "";
+
+    if (execMode === "deterministic_fallback" || fallbackEntry) {
+      return {
+        isFallback: true,
+        pillText: "Deterministic Fallback (No LLM)",
+        pillClass: "pill pill-warn",
+        shortTag: "Fallback",
+        shortBadgeClass: "badge-medium",
+        bannerClass: "info-banner warn",
+        bannerTitle: "Deterministic Fallback Mode (No LLM Used)",
+        bannerDetail: fallbackReason
+          ? `AI endpoint unavailable (${fallbackReason}). Verdict and 0–100 score were computed solely by local rules, RDAP/VirusTotal, and Brand RAG.`
+          : "AI endpoint unavailable or unconfigured. Verdict and 0–100 score were computed solely by local rules, RDAP/VirusTotal, and Brand RAG.",
+      };
+    }
+
+    if (scoringMode === "llm_guardrailed_floored") {
+      const llmScore = scoreEntry.llm_proposed_score ?? "?";
+      const finalScore = scoreEntry.final_score ?? result.risk_score;
+      return {
+        isFallback: false,
+        pillText: `Live LLM (${aiLabel}) + Security Floor`,
+        pillClass: "pill pill-info",
+        shortTag: "LLM+Floor",
+        shortBadgeClass: "badge-info",
+        bannerClass: "info-banner info",
+        bannerTitle: `Live LLM (${aiLabel}) + Deterministic Security Floor`,
+        bannerDetail: `LLM proposed ${llmScore}/100, raised to ${finalScore}/100 by verified high-severity evidence guardrails.`,
+      };
+    }
+
+    if (scoringMode === "llm_guardrailed") {
+      return {
+        isFallback: false,
+        pillText: `Live LLM Verdict (${aiLabel})`,
+        pillClass: "pill pill-ok",
+        shortTag: "Live LLM",
+        shortBadgeClass: "badge-verified",
+        bannerClass: "info-banner ok",
+        bannerTitle: `Live LLM Verdict (${aiLabel}) — Guardrailed`,
+        bannerDetail: "Verdict, risk score, and summary synthesized by the LLM from tool outputs with deterministic safety floors active.",
+      };
+    }
+
+    return {
+      isFallback: false,
+      pillText: `Live LLM Narrative + Rule Score (${aiLabel})`,
+      pillClass: "pill pill-info",
+      shortTag: "LLM+Rules",
+      shortBadgeClass: "badge-info",
+      bannerClass: "info-banner info",
+      bannerTitle: `Live LLM Narrative (${aiLabel}) + Deterministic Scorer`,
+      bannerDetail: "LLM generated the investigation narrative while scorer.py computed the deterministic 0–100 risk score.",
+    };
+  }
+
   function renderInvestigationResult(result, incidentStage = "PRE_ACTION") {
     const report = document.getElementById("reportContainer");
     if (!report || !result) return;
@@ -396,9 +487,22 @@
       postAlert.classList.add("hidden");
     }
 
+    const execMeta = resolveExecutionMeta(result);
+    const modeBanner = document.getElementById("executionModeBanner");
+    if (modeBanner) {
+      modeBanner.className = execMeta.bannerClass;
+      modeBanner.innerHTML = `<strong>${escapeHtml(execMeta.bannerTitle)}:</strong> ${escapeHtml(execMeta.bannerDetail)}`;
+    }
+
     const vBadge = document.getElementById("verdictBadge");
     vBadge.textContent = result.verdict;
     vBadge.className = `verdict-badge ${verdictClass(result.verdict)}`;
+
+    const vSourcePill = document.getElementById("verdictSourcePill");
+    if (vSourcePill) {
+      vSourcePill.textContent = execMeta.pillText;
+      vSourcePill.className = execMeta.pillClass;
+    }
 
     const fullSummary = (result.summary || "").trim();
     const firstBreak = fullSummary.indexOf("\n\n");
@@ -481,16 +585,30 @@
   // ---------------------------------------------------------------------------
   // System Health, Registry & Samples
   // ---------------------------------------------------------------------------
-  async function loadSystemStatus() {
+  async function loadSystemStatus(forceRefresh = false) {
     try {
+      const healthUrl = forceRefresh ? "/api/v1/health?refresh=1" : "/api/v1/health";
       const [health, gmail] = await Promise.all([
-        fetch("/api/v1/health").then((r) => r.json()),
+        fetch(healthUrl).then((r) => r.json()),
         fetch("/api/v1/emails/gmail/status").then((r) => r.json()),
       ]);
 
       const pillProv = document.getElementById("pillProvider");
-      pillProv.textContent = `AI: ${health.ai_provider} (${health.ai_model})`;
-      pillProv.className = "pill pill-info";
+      const reach = health.ai_reachability || {};
+      const reachLabel = reach.label || (reach.reachable ? "Online" : "Unknown");
+      const latSuffix = reach.reachable && typeof reach.latency_ms === "number"
+        ? ` (${Math.round(reach.latency_ms)}ms)`
+        : "";
+      pillProv.textContent = `AI: ${health.ai_provider} (${health.ai_model}) • ${reachLabel}${latSuffix}`;
+      if (reach.reachable) {
+        pillProv.className = "pill pill-ok";
+      } else if (reach.status === "no_key" || reach.status === "unconfigured") {
+        pillProv.className = "pill pill-warn";
+      } else {
+        pillProv.className = "pill pill-danger";
+      }
+      pillProv.style.cursor = "pointer";
+      pillProv.title = `${reach.detail || "AI endpoint status"} — Click to re-check (0 tokens)`;
 
       const pillIntel = document.getElementById("pillIntel");
       pillIntel.textContent = health.mock_intelligence ? "Intel: Simulated Mock" : "Intel: Live RDAP / VT";
@@ -621,15 +739,48 @@
     box.classList.remove("hidden");
   }
 
+  const _SCAN_ACTION_BTN_IDS = [
+    "runInvestigateBtn",
+    "investigateSelectedEmailBtn",
+    "investigateRawEmlBtn",
+    "scanLocalInboxBtn",
+    "scanGmailInboxBtn",
+    "fetchGmailBtn",
+    "loadLocalEmailsBtn",
+  ];
+
+  function setScanningBusy(busy) {
+    state.isScanning = Boolean(busy);
+    _SCAN_ACTION_BTN_IDS.forEach((id) => {
+      const btn = document.getElementById(id);
+      if (btn) btn.disabled = state.isScanning;
+    });
+  }
+
   function handleImageFiles(files) {
+    const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
     Array.from(files).forEach((file) => {
       if (!file.type.startsWith("image/")) return;
+      if (file.size > MAX_IMAGE_BYTES) {
+        mountResultsTemplate("multimodalResultsSlot");
+        appendStatusEvent(
+          {
+            stage: "error",
+            message: `Image '${file.name}' exceeds the 10 MB upload limit.`,
+            timestamp: formatIstTime(),
+          },
+          true
+        );
+        return;
+      }
       const reader = new FileReader();
       reader.onload = (e) => {
+        const resultUrl = String(e.target.result || "");
+        if (!/^data:image\//i.test(resultUrl)) return;
         state.uploadedImages.push({
           filename: file.name,
-          data_base64: e.target.result,
-          previewUrl: e.target.result,
+          data_base64: resultUrl,
+          previewUrl: resultUrl,
         });
         renderImagePreviews();
       };
@@ -641,7 +792,7 @@
     const list = document.getElementById("imagePreviewList");
     list.innerHTML = state.uploadedImages.map((img, idx) => `
       <div class="img-thumb">
-        <img src="${img.previewUrl}" alt="${escapeHtml(img.filename)}" />
+        <img src="${escapeHtml(img.previewUrl)}" alt="${escapeHtml(img.filename)}" />
         <button type="button" data-remove-img="${idx}" title="Remove">&times;</button>
         <span>${escapeHtml(img.filename)}</span>
       </div>
@@ -655,10 +806,9 @@
   }
 
   async function runMultimodalInvestigation() {
+    if (state.isScanning) return;
     mountResultsTemplate("multimodalResultsSlot");
-    const runBtn = document.getElementById("runInvestigateBtn");
-    runBtn.disabled = true;
-    state.isScanning = true;
+    setScanningBusy(true);
 
     const text = document.getElementById("inputText").value;
     const urlsRaw = document.getElementById("inputUrls").value;
@@ -695,8 +845,7 @@
       stopLiveTimer("error");
       appendStatusEvent({ stage: "error", message: err.message }, true);
     } finally {
-      state.isScanning = false;
-      runBtn.disabled = false;
+      setScanningBusy(false);
     }
   }
 
@@ -710,26 +859,53 @@
   }
 
   function renderEmailList(emails, sourceLabel, sourceKind = "local") {
-    state.emails = (emails || []).map((em) => ({ ...em, _source: em._source || sourceKind }));
+    const normalized = (emails || []).map((em) => ({ ...em, _source: em._source || sourceKind }));
+    if (sourceKind === "local" || sourceKind === "gmail") {
+      state.emailsBySource[sourceKind] = normalized;
+      if (sourceLabel) {
+        state.emailListLabels[sourceKind] = sourceLabel;
+      }
+    }
+    state.emails = normalized;
     const listEl = document.getElementById("emailList");
     document.getElementById("emailListTitle").textContent = sourceLabel || "Inbox Messages";
-    document.getElementById("emailListCount").textContent = `${state.emails.length} message(s)`;
 
     if (!state.emails.length) {
-      listEl.innerHTML = `<p class="empty-state">No emails found.</p>`;
+      const hasLoaded = Boolean(state.loadedSources[sourceKind]);
+      document.getElementById("emailListCount").textContent = hasLoaded ? "0 message(s)" : "Not loaded";
+      if (hasLoaded) {
+        listEl.innerHTML = `<p class="empty-state">No emails found matching this query.</p>`;
+      } else if (sourceKind === "gmail") {
+        listEl.innerHTML = `<p class="empty-state">Click &ldquo;Fetch &amp; Scan Inbox&rdquo; or &ldquo;Live Scan Inbox&rdquo; to load and score your Gmail messages.</p>`;
+      } else {
+        listEl.innerHTML = `<p class="empty-state">Click &ldquo;Load Local Emails&rdquo; or &ldquo;Batch Scan Top 5 (Live)&rdquo; to load the offline dataset.</p>`;
+      }
       return;
     }
 
+    document.getElementById("emailListCount").textContent = `${state.emails.length} message(s)`;
+
     listEl.innerHTML = state.emails.map((em) => {
       const selected = state.selectedEmail && state.selectedEmail.id === em.id ? " selected" : "";
+      const modeBadge = em._investigation
+        ? (() => {
+            const m = resolveExecutionMeta(em._investigation);
+            return `<span class="badge ${m.shortBadgeClass}">${escapeHtml(m.shortTag)}</span>`;
+          })()
+        : "";
       const verdictTag = em._verdict
-        ? `<span class="badge ${em._risk_score >= 70 ? "badge-critical" : em._risk_score >= 35 ? "badge-medium" : "badge-verified"}">${escapeHtml(em._risk_score)}/100</span>`
-        : `<span class="badge badge-info">${(em.extracted_urls || []).length} URL</span>`;
+        ? `${modeBadge}<span class="badge ${em._risk_score >= 70 ? "badge-critical" : em._risk_score >= 35 ? "badge-medium" : "badge-verified"}">${escapeHtml(em._risk_score)}/100</span>`
+        : em._scanStatus === "processing"
+          ? `<span class="badge badge-processing">Verdict processing...</span>`
+          : em._scanStatus === "queued"
+            ? `<span class="badge badge-info">Verdict queued</span>`
+            : `<span class="badge badge-info">${(em.extracted_urls || []).length} URL</span>`;
       return `
         <div class="email-row${selected}" data-email-id="${escapeHtml(em.id)}">
           <div class="email-row-main">
             <div class="email-row-subject">${escapeHtml(em.subject || "(No Subject)")}</div>
-            <div class="email-row-meta">${escapeHtml(em.sender || em.sender_email)} &bull; ${escapeHtml(em.date || "")}</div>
+            <div class="email-row-meta">${escapeHtml(em.sender || em.sender_email || "Unknown sender")}</div>
+            <div class="email-row-time">${escapeHtml(formatIstDateTime(em.date || em.time_of_email))}</div>
           </div>
           <div class="email-row-badges">${verdictTag}</div>
         </div>
@@ -746,13 +922,25 @@
           if (found._investigation) {
             mountResultsTemplate("emailResultsSlot");
             renderInvestigationResult(found._investigation);
+          } else {
+            const report = document.getElementById("reportContainer");
+            if (report) report.classList.add("hidden");
           }
         }
       });
     });
   }
 
-  function renderParsedEmail(em) {
+  function renderParsedEmail(em, sourceHint = null) {
+    const existingMatch = state.emails.find((x) => x.id === em.id);
+    const prevSelected = state.selectedEmail && state.selectedEmail.id === em.id ? state.selectedEmail : null;
+    const resolvedSource =
+      em._source ||
+      (sourceHint && sourceHint !== "parsed" ? sourceHint : null) ||
+      (prevSelected ? prevSelected._source : null) ||
+      (existingMatch ? existingMatch._source : null) ||
+      (state.activeEmailSource === "gmail" || state.activeEmailSource === "raw" ? state.activeEmailSource : "local");
+    em._source = resolvedSource;
     state.selectedEmail = em;
     const box = document.getElementById("parsedEmailInspector");
     box.classList.remove("hidden");
@@ -762,7 +950,7 @@
       <div><strong>ID:</strong> <code>${escapeHtml(em.id)}</code></div>
       <div><strong>From:</strong> ${escapeHtml(em.sender || em.sender_email)}</div>
       <div><strong>Reply-To:</strong> ${escapeHtml(em.reply_to || "None")}</div>
-      <div><strong>Date:</strong> ${escapeHtml(em.date || "Unknown")}</div>
+      <div><strong>Date:</strong> ${escapeHtml(formatIstDateTime(em.date || em.time_of_email))}</div>
     `;
     document.getElementById("parsedAuthBadges").innerHTML =
       authPill("SPF", em.spf_status) +
@@ -789,12 +977,15 @@
   }
 
   async function loadLocalEmailsList() {
+    if (state.isScanning) return;
     mountResultsTemplate("emailResultsSlot");
     resetLiveFeed("Loading local email dataset...");
+    setScanningBusy(true);
     try {
       const data = await fetch("/api/v1/emails/local").then((r) => r.json());
       if (data.detail) throw new Error(data.detail);
       document.getElementById("localDatasetInfo").textContent = `${data.source} (${data.count} emails)`;
+      state.loadedSources.local = true;
       renderEmailList(data.emails || [], `Local Dataset (${data.source})`, "local");
       appendStatusEvent({ stage: "inbox_loaded", message: `Loaded ${data.count} emails from ${data.source}`, timestamp: formatIstTime() });
       if (state.emails.length) {
@@ -802,6 +993,8 @@
       }
     } catch (err) {
       appendStatusEvent({ stage: "error", message: err.message }, true);
+    } finally {
+      setScanningBusy(false);
     }
   }
 
@@ -811,43 +1004,17 @@
   }
 
   async function fetchGmailEmailsList() {
-    if (state.forceRescanOnFetch) {
-      state.forceRescanOnFetch = false;
-      return scanInboxLive("gmail");
-    }
-    mountResultsTemplate("emailResultsSlot");
-    resetLiveFeed("Fetching Gmail messages...");
-    startLiveTimer();
-    const query = getGmailQuery();
-    const maxResults = Number(document.getElementById("gmailMaxInput").value || 5);
-    appendStatusEvent({ stage: "reading_gmail", message: `Querying Gmail API (q="${query || "ALL MAIL"}", max=${maxResults})...`, timestamp: formatIstTime() });
-
-    try {
-      const resp = await fetch(`/api/v1/emails/gmail?query=${encodeURIComponent(query)}&max_results=${maxResults}&include_spam_trash=true`);
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.detail || "Failed to fetch Gmail");
-      if (data.connected_email && data.connected_email !== state.gmailConnectedEmail) {
-        state.gmailConnectedEmail = data.connected_email;
-        updateGmailPollIndicators();
-      }
-      stopLiveTimer("done");
-      const acctLabel = state.gmailConnectedEmail ? ` — ${state.gmailConnectedEmail}` : "";
-      renderEmailList(data.emails || [], `Gmail ("${query || "All Mail"}")${acctLabel}`, "gmail");
-      appendStatusEvent({ stage: "gmail_loaded", message: `Fetched and parsed ${data.count} Gmail message(s).`, timestamp: formatIstTime() });
-      if (state.emails.length) {
-        renderParsedEmail(state.emails[0]);
-      }
-    } catch (err) {
-      stopLiveTimer("error");
-      appendStatusEvent({ stage: "gmail_error", message: err.message }, true);
-    }
+    if (state.isScanning) return;
+    state.forceRescanOnFetch = false;
+    return scanInboxLive("gmail");
   }
 
   async function investigateEmailLive(payload) {
+    if (state.isScanning) return;
     mountResultsTemplate("emailResultsSlot");
     resetLiveFeed("Starting live email forensic investigation...");
     startLiveTimer();
-    state.isScanning = true;
+    setScanningBusy(true);
 
     try {
       await streamSSE("/api/v1/investigate/email/stream", payload, {
@@ -861,21 +1028,33 @@
             }
             updateGmailPollIndicators();
           }
+          if (ev.stage === "email_parsed" && ev.data && ev.data.email && !ev.data.email._source) {
+            ev.data.email._source = payload.source === "parsed"
+              ? (state.selectedEmail?._source || state.activeEmailSource)
+              : payload.source;
+          }
           appendStatusEvent(ev);
         },
         result: (data) => {
           stopLiveTimer("done");
-          if (data.email) renderParsedEmail(data.email);
+          if (data.email) renderParsedEmail(data.email, payload.source);
           if (data.investigation) {
             renderInvestigationResult(data.investigation, payload.incident_stage);
             if (state.selectedEmail) {
               state.selectedEmail._verdict = data.investigation.verdict;
               state.selectedEmail._risk_score = data.investigation.risk_score;
               state.selectedEmail._investigation = data.investigation;
+              const listMatch = state.emails.find((x) => x.id === state.selectedEmail.id);
+              if (listMatch) {
+                listMatch._verdict = data.investigation.verdict;
+                listMatch._risk_score = data.investigation.risk_score;
+                listMatch._investigation = data.investigation;
+                listMatch._source = state.selectedEmail._source;
+              }
               if (state.selectedEmail._source === "gmail" && state.selectedEmail.id) {
                 state.polledGmailIds.add(state.selectedEmail.id);
               }
-              renderEmailList(state.emails, document.getElementById("emailListTitle").textContent);
+              renderEmailList(state.emails, document.getElementById("emailListTitle").textContent, state.selectedEmail._source);
             }
           }
         },
@@ -888,19 +1067,21 @@
       stopLiveTimer("error");
       appendStatusEvent({ stage: "error", message: err.message }, true);
     } finally {
-      state.isScanning = false;
+      setScanningBusy(false);
     }
   }
 
   async function scanInboxLive(source) {
+    if (state.isScanning) return;
     mountResultsTemplate("emailResultsSlot");
     resetLiveFeed(`Starting live ${source} inbox scan...`);
     startLiveTimer();
-    state.isScanning = true;
+    setScanningBusy(true);
 
     const query = getGmailQuery();
     const maxResults = source === "gmail" ? Number(document.getElementById("gmailMaxInput").value || 5) : 5;
-    const scannedEmails = [];
+    let scannedEmails = [];
+    let completedCount = 0;
 
     try {
       await streamSSE("/api/v1/emails/scan/stream", {
@@ -911,6 +1092,25 @@
         strategy: getStrategy(),
         incident_stage: document.getElementById("emailPostActionCheck").checked ? "POST_ACTION" : "PRE_ACTION",
       }, {
+        emails_loaded: (data) => {
+          const loaded = (data.emails || []).map((em, idx) => ({
+            ...em,
+            _source: source,
+            _scanStatus: idx === 0 ? "processing" : "queued",
+          }));
+          scannedEmails = loaded;
+          if (source === "local" || source === "gmail") {
+            state.loadedSources[source] = true;
+          }
+          const title = source === "gmail"
+            ? `Gmail ("${query || "All Mail"}") — ${loaded.length} loaded`
+            : `Local Live Scan (${loaded.length})`;
+          renderEmailList(scannedEmails, title, source);
+          if (scannedEmails.length) {
+            renderParsedEmail(scannedEmails[0], source);
+            document.getElementById("reportContainer")?.classList.add("hidden");
+          }
+        },
         status: (ev) => {
           if (ev.stage === "inbox_listed" && ev.data && ev.data.connected_email) {
             state.gmailConnectedEmail = ev.data.connected_email;
@@ -921,28 +1121,60 @@
             }
             updateGmailPollIndicators();
           }
+          if (ev.stage === "email_scanning" && ev.data && ev.data.email_id) {
+            const target = scannedEmails.find((x) => x.id === ev.data.email_id);
+            if (target && !target._verdict) {
+              target._scanStatus = "processing";
+              renderEmailList(scannedEmails, document.getElementById("emailListTitle").textContent, source);
+            }
+          }
+          if (ev.stage === "email_parsed" && ev.data && ev.data.email && !ev.data.email._source) {
+            ev.data.email._source = source;
+          }
           appendStatusEvent(ev);
         },
         email_result: (data) => {
-          const em = data.email;
-          em._verdict = data.investigation.verdict;
-          em._risk_score = data.investigation.risk_score;
-          em._investigation = data.investigation;
-          em._source = source;
+          const incoming = data.email;
+          const existing = scannedEmails.find((x) => x.id === incoming.id);
+          const em = existing || incoming;
+          Object.assign(em, incoming, {
+            _verdict: data.investigation.verdict,
+            _risk_score: data.investigation.risk_score,
+            _investigation: data.investigation,
+            _source: source,
+            _scanStatus: "done",
+          });
+          if (!existing) {
+            scannedEmails.push(em);
+          }
+          completedCount += 1;
           if (source === "gmail" && em.id) {
             state.polledGmailIds.add(em.id);
           }
-          scannedEmails.push(em);
-          renderEmailList(scannedEmails, `${source === "gmail" ? "Gmail" : "Local"} Live Scan (${scannedEmails.length})`, source);
-          renderParsedEmail(em);
-          renderInvestigationResult(data.investigation);
+          if (source === "local" || source === "gmail") {
+            state.loadedSources[source] = true;
+          }
+          const title = `${source === "gmail" ? "Gmail" : "Local"} Live Scan (${completedCount}/${scannedEmails.length})`;
+          renderEmailList(scannedEmails, title, source);
+          if (!state.selectedEmail || state.selectedEmail.id === em.id || completedCount === 1) {
+            renderParsedEmail(em, source);
+            renderInvestigationResult(data.investigation);
+          }
         },
         scan_complete: (ev) => {
           stopLiveTimer("done");
           appendStatusEvent({ stage: "scan_complete", message: ev.message, timestamp: ev.timestamp });
+          if (source === "local" || source === "gmail") {
+            state.loadedSources[source] = true;
+          }
+          if (scannedEmails.length === 0) {
+            renderEmailList([], `${source === "gmail" ? "Gmail" : "Local"} Live Scan (0)`, source);
+            document.getElementById("parsedEmailInspector")?.classList.add("hidden");
+            document.getElementById("reportContainer")?.classList.add("hidden");
+          }
           if (source === "gmail") {
             state.gmailPollNextInSec = GMAIL_POLL_INTERVAL_SEC;
-            state.gmailLastPollNote = `Last scan ${ev.timestamp || formatIstTime()} • ${scannedEmails.length} scanned`;
+            state.gmailLastPollNote = `Last scan ${ev.timestamp || formatIstTime()} • ${completedCount} scanned`;
             updateGmailPollIndicators();
           }
         },
@@ -955,7 +1187,7 @@
       stopLiveTimer("error");
       appendStatusEvent({ stage: "error", message: err.message }, true);
     } finally {
-      state.isScanning = false;
+      setScanningBusy(false);
     }
   }
 
@@ -965,15 +1197,17 @@
     try {
       state.polledGmailIds.clear();
       state.emails = [];
+      state.emailsBySource = { local: [], gmail: [] };
+      state.loadedSources = { local: false, gmail: false };
       state.selectedEmail = null;
       state.gmailNewAlertCount = 0;
-      state.gmailLastPollNote = "Cache cleared — click Fetch Inbox to re-run";
+      state.gmailLastPollNote = "Cache cleared — click Fetch & Scan Inbox to re-run";
       state.forceRescanOnFetch = true;
       state.gmailPollNextInSec = GMAIL_POLL_INTERVAL_SEC;
 
       const listEl = document.getElementById("emailList");
       if (listEl) {
-        listEl.innerHTML = `<p class="empty-state">Cache cleared. Click "Fetch Inbox" or "Live Scan Inbox" to re-fetch and run investigation.</p>`;
+        listEl.innerHTML = `<p class="empty-state">Cache cleared. Click "Fetch &amp; Scan Inbox" or "Live Scan Inbox" to re-fetch and run investigation.</p>`;
       }
       const countEl = document.getElementById("emailListCount");
       if (countEl) countEl.textContent = "0 loaded";
@@ -985,7 +1219,7 @@
 
       const resp = await fetch("/api/v1/cache/clear", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
       if (resp.ok) {
-        await loadSystemStatus();
+        await Promise.all([loadSystemStatus(true), loadArchitectureDetails()]);
       }
       appendStatusEvent({
         stage: "cache_cleared",
@@ -1122,13 +1356,16 @@
             }
             updateGmailPollIndicators();
           }
-          // Only stream into the live feed when on the Email tab and new emails are being processed
-          if (onEmailTab && ev.stage !== "reading_inbox" && ev.stage !== "inbox_listed") {
+          // Only stream into the live feed when on the Email tab + Gmail sub-tab
+          if (onEmailTab && state.activeEmailSource === "gmail" && ev.stage !== "reading_inbox" && ev.stage !== "inbox_listed") {
             if (!fedStarted) {
               mountResultsTemplate("emailResultsSlot");
               resetLiveFeed("New Gmail message(s) detected — scanning...");
               startLiveTimer();
               fedStarted = true;
+            }
+            if (ev.stage === "email_parsed" && ev.data && ev.data.email && !ev.data.email._source) {
+              ev.data.email._source = "gmail";
             }
             appendStatusEvent(ev);
           }
@@ -1142,21 +1379,28 @@
           if (em.id) state.polledGmailIds.add(em.id);
           newlyScanned.push(em);
 
-          // Prepend or update inside state.emails without losing previously listed messages
-          const existingIdx = state.emails.findIndex((x) => x.id === em.id);
+          // Update the isolated Gmail list without mixing with Local Dataset
+          const gmailList = state.emailsBySource.gmail || [];
+          const existingIdx = gmailList.findIndex((x) => x.id === em.id);
           if (existingIdx >= 0) {
-            state.emails[existingIdx] = em;
+            gmailList[existingIdx] = em;
           } else {
-            state.emails.unshift(em);
+            gmailList.unshift(em);
           }
-          renderEmailList(state.emails, `Gmail ("${query || "All Mail"}")`, "gmail");
+          state.loadedSources.gmail = true;
+          state.emailsBySource.gmail = gmailList;
+          state.emailListLabels.gmail = `Gmail ("${query || "All Mail"}")`;
 
-          if (onEmailTab) {
+          if (state.activeEmailSource === "gmail") {
+            renderEmailList(gmailList, state.emailListLabels.gmail, "gmail");
+          }
+
+          if (onEmailTab && state.activeEmailSource === "gmail") {
             if (!fedStarted) {
               mountResultsTemplate("emailResultsSlot");
               fedStarted = true;
             }
-            renderParsedEmail(em);
+            renderParsedEmail(em, "gmail");
             renderInvestigationResult(data.investigation);
           }
         },
@@ -1221,10 +1465,15 @@
 
     const badgesEl = document.getElementById("techRuntimeBadges");
     if (badgesEl) {
+      const reach = rt.ai_reachability || {};
+      const reachCls = reach.reachable
+        ? "pill-ok"
+        : (reach.status === "no_key" || reach.status === "unconfigured" ? "pill-warn" : "pill-danger");
       badgesEl.innerHTML = `
         <span class="pill pill-info">Engine: ${escapeHtml(orch.architecture || "langgraph_send_fanout")}</span>
         <span class="pill pill-info">Max Turns: ${escapeHtml(orch.max_turns)}</span>
         <span class="pill pill-ok">Tools: ${(arch.tools || []).length}</span>
+        <span class="pill ${reachCls}">AI: ${escapeHtml(reach.label || "Unknown")}</span>
         <span class="pill ${rt.mock_intelligence ? "pill-warn" : "pill-ok"}">${rt.mock_intelligence ? "Mock Intel" : "Live RDAP/VT"}</span>
       `;
     }
@@ -1298,8 +1547,8 @@
               LangGraph spawns parallel <code>tool_worker</code> branches via <code>Send()</code> and merges results via <code>operator.add</code> reducers.
             </div>
             <div class="orch-turn-step">
-              <strong>3. Evaluator, Synthesis &amp; Score</strong>
-              <code>evaluator</code> verifies brand RAG coverage via <code>Send()</code>, <code>synthesize</code> runs Turn 2 (<code>tools=None</code>), and <code>scorer.py</code> computes 0-100 risk.
+              <strong>3. Evaluator, Synthesis &amp; Guardrails</strong>
+              <code>evaluator</code> verifies brand RAG via <code>Send()</code> and forwards results to Turn 2 JSON synthesis; <code>scorer.py</code> applies security floors &amp; offline fallback.
             </div>
           </div>
           <details>
@@ -1465,6 +1714,26 @@
         document.getElementById("emailSourceLocal").classList.toggle("active", src === "local");
         document.getElementById("emailSourceGmail").classList.toggle("active", src === "gmail");
         document.getElementById("emailSourceRaw").classList.toggle("active", src === "raw");
+
+        if (src === "local" || src === "gmail") {
+          const scopedList = state.emailsBySource[src] || [];
+          state.selectedEmail = scopedList.length ? scopedList[0] : null;
+          renderEmailList(scopedList, state.emailListLabels[src], src);
+          if (state.selectedEmail) {
+            renderParsedEmail(state.selectedEmail, src);
+            if (state.selectedEmail._investigation) {
+              mountResultsTemplate("emailResultsSlot");
+              renderInvestigationResult(state.selectedEmail._investigation);
+            } else {
+              document.getElementById("reportContainer")?.classList.add("hidden");
+            }
+          } else {
+            document.getElementById("parsedEmailInspector")?.classList.add("hidden");
+            document.getElementById("reportContainer")?.classList.add("hidden");
+          }
+        } else {
+          document.getElementById("reportContainer")?.classList.add("hidden");
+        }
       });
     });
 
@@ -1511,6 +1780,14 @@
     document.getElementById("scanGmailInboxBtn").addEventListener("click", () => scanInboxLive("gmail"));
     document.getElementById("clearCacheBtn").addEventListener("click", clearEmailAndSystemCache);
     document.getElementById("gmailAutoPollCheck").addEventListener("change", syncGmailAutoPollState);
+    document.getElementById("pillProvider")?.addEventListener("click", async () => {
+      const pillProv = document.getElementById("pillProvider");
+      if (pillProv) {
+        pillProv.className = "pill pill-muted";
+        pillProv.textContent = "AI: checking (0 tokens)...";
+      }
+      await loadSystemStatus(true);
+    });
     document.getElementById("pillGmail").addEventListener("click", () => {
       state.gmailNewAlertCount = 0;
       switchTab("email");
@@ -1551,10 +1828,10 @@
         });
         return;
       }
-      const source = state.selectedEmail._source === "gmail" ? "gmail" : "local";
+      // Investigate the already-fetched email payload directly (no message ID lookup)
       investigateEmailLive({
-        source,
-        email_id: state.selectedEmail.id,
+        source: "parsed",
+        email: state.selectedEmail,
         strategy: getStrategy(),
         incident_stage: document.getElementById("emailPostActionCheck").checked ? "POST_ACTION" : "PRE_ACTION",
       });

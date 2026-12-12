@@ -123,6 +123,12 @@ code, pre {
   color: #fcd34d;
 }
 
+.pill-danger {
+  border-color: rgba(239, 68, 68, 0.5);
+  background: var(--danger-bg);
+  color: #fca5a5;
+}
+
 .pill-info {
   border-color: rgba(56, 189, 248, 0.45);
   background: rgba(56, 189, 248, 0.12);
@@ -665,6 +671,12 @@ input:focus, textarea:focus, select:focus {
   color: #fde68a;
 }
 
+.info-banner.info {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: var(--info-bg);
+  color: #bae6fd;
+}
+
 .email-list-container {
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -727,6 +739,16 @@ input:focus, textarea:focus, select:focus {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.email-row-time {
+  font-size: 0.71rem;
+  font-family: var(--mono);
+  color: #7dd3fc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 2px;
 }
 
 .email-row-badges {
@@ -1158,13 +1180,20 @@ input:focus, textarea:focus, select:focus {
   color: #e9d5ff;
 }
 
+.verdict-badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
 .verdict-badge {
   display: inline-block;
   font-size: 0.92rem;
   font-weight: 700;
   padding: 6px 12px;
   border-radius: 8px;
-  margin-bottom: 8px;
 }
 
 .verdict-scam {
@@ -1343,6 +1372,12 @@ input:focus, textarea:focus, select:focus {
 .badge-critical { background: var(--danger-bg); color: #fca5a5; }
 .badge-high { background: rgba(249, 115, 22, 0.18); color: #fdba74; }
 .badge-medium { background: var(--warn-bg); color: #fde68a; }
+.badge-processing {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  animation: pulseGlow 1.6s infinite;
+}
 .badge-low { background: var(--info-bg); color: #93c5fd; }
 .badge-info { background: var(--bg-soft); color: #cbd5e1; }
 .badge-verified { background: var(--ok-bg); color: #86efac; }

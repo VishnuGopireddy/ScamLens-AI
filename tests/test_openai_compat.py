@@ -396,6 +396,65 @@ class TestOpenAICompat(unittest.TestCase):
             if Path("assets/vm04-ca.crt").is_file():
                 self.assertIn("context", mock_urlopen.call_args.kwargs)
 
+    def test_whoisxml_401_disables_repeat_calls_and_falls_back_to_rdap(self) -> None:
+        from scamlens.intelligence.client import ThreatIntelligenceClient
+
+        resp_401 = MagicMock()
+        resp_401.status_code = 401
+        resp_rdap = MagicMock()
+        resp_rdap.status_code = 404
+
+        client = ThreatIntelligenceClient(use_mock=False)
+        client.whoisxml_api_key = "expired_key"
+
+        with patch("scamlens.intelligence.client.httpx.Client") as mock_http:
+            mock_get = mock_http.return_value.__enter__.return_value.get
+            mock_get.side_effect = [resp_401, resp_rdap, resp_rdap]
+
+            client.inspect_domain_whois_rdap("http://delhi-customs-narcotics.top/a")
+            client.inspect_domain_whois_rdap("http://delhi-customs-narcotics.top/b")
+
+        called_urls = [call.args[0] for call in mock_get.call_args_list]
+        whoisxml_calls = [u for u in called_urls if "whoisxmlapi.com" in u]
+        rdap_calls = [u for u in called_urls if "rdap.org" in u]
+        self.assertEqual(len(whoisxml_calls), 1)
+        self.assertEqual(len(rdap_calls), 2)
+
+    @patch("urllib.request.urlopen")
+    def test_check_reachability_uses_models_endpoint_zero_tokens(self, mock_urlopen: MagicMock) -> None:
+        # 1. No key on cloud provider skips network call
+        no_key_client = OpenAICompatibleClient(api_key="", provider="groq")
+        res_no_key = no_key_client.check_reachability()
+        self.assertFalse(res_no_key["reachable"])
+        self.assertEqual(res_no_key["status"], "no_key")
+        mock_urlopen.assert_not_called()
+
+        # 2. Live 200 on GET /models marks reachable with zero tokens
+        mock_resp = MagicMock()
+        mock_resp.status = 200
+        mock_resp.read.return_value = json.dumps({
+            "data": [{"id": "llama-3.3-70b-versatile"}]
+        }).encode("utf-8")
+        mock_urlopen.return_value.__enter__.return_value = mock_resp
+
+        ok_client = OpenAICompatibleClient(
+            api_key="gsk_test", provider="groq", model="llama-3.3-70b-versatile"
+        )
+        res_ok = ok_client.check_reachability()
+        self.assertTrue(res_ok["reachable"])
+        self.assertEqual(res_ok["status"], "online")
+        self.assertTrue(res_ok["model_found"])
+        self.assertTrue(res_ok["zero_token_check"])
+        req = mock_urlopen.call_args[0][0]
+        self.assertEqual(req.method, "GET")
+        self.assertTrue(req.full_url.endswith("/models"))
+
+        # 3. Network failure marks unreachable
+        mock_urlopen.side_effect = OSError("timed out")
+        res_down = ok_client.check_reachability()
+        self.assertFalse(res_down["reachable"])
+        self.assertEqual(res_down["status"], "unreachable")
+
 
 if __name__ == "__main__":
     unittest.main()
