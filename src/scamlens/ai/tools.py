@@ -287,7 +287,7 @@ class ToolDispatcher:
             text = arguments.get("text", "")
             findings = extract_text_indicators(text)
             return {
-                "text": text,
+                "text_chars": len(text),
                 "findings": [f.to_dict() for f in findings],
                 "has_urgency": any(
                     "urgency" in f.summary.lower() or "deadline" in f.summary.lower()

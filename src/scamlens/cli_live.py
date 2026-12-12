@@ -446,7 +446,7 @@ class LiveProgressDisplay:
             self.complete_step(message, detail=detail, status="orchestrator")
             return
 
-        if stage in ("orchestrator_fallback", "incident_stage"):
+        if stage in ("orchestrator_fallback", "incident_stage", "llm_retry"):
             self.complete_step(message, detail=detail, status="warn")
             return
 

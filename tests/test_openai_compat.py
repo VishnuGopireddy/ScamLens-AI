@@ -483,10 +483,36 @@ class TestOpenAICompat(unittest.TestCase):
         mock_urlopen.side_effect = [http_429, mock_ctx]
 
         client = OpenAICompatibleClient(api_key="gsk_test", provider="groq")
-        out = client.generate_text("hello")
+        retries_seen = []
+        out = client.chat_completion(
+            messages=[{"role": "user", "content": "hello"}],
+            on_retry=retries_seen.append,
+        )["choices"][0]["message"]["content"]
         self.assertEqual(out, "Recovered after rate limit")
         mock_sleep.assert_called_once()
-        self.assertAlmostEqual(mock_sleep.call_args[0][0], 8.11, places=2)
+        self.assertAlmostEqual(mock_sleep.call_args[0][0], 8.36, places=2)
+        self.assertEqual(len(retries_seen), 1)
+        self.assertEqual(retries_seen[0]["attempt"], 1)
+        self.assertEqual(retries_seen[0]["max_retries"], 3)
+        self.assertEqual(retries_seen[0]["status_code"], 429)
+
+    @patch("scamlens.ai.openai_compat.time.sleep")
+    @patch("urllib.request.urlopen")
+    def test_timeout_error_retries_with_backoff(
+        self, mock_urlopen: MagicMock, mock_sleep: MagicMock
+    ) -> None:
+        ok_resp = MagicMock()
+        ok_resp.read.return_value = json.dumps({
+            "choices": [{"message": {"content": "Recovered after timeout"}}]
+        }).encode("utf-8")
+        mock_ctx = MagicMock()
+        mock_ctx.__enter__.return_value = ok_resp
+        mock_urlopen.side_effect = [TimeoutError("timed out"), mock_ctx]
+
+        client = OpenAICompatibleClient(api_key="gsk_test", provider="groq")
+        out = client.generate_text("hello")
+        self.assertEqual(out, "Recovered after timeout")
+        mock_sleep.assert_called_once_with(1.5)
 
 
 if __name__ == "__main__":

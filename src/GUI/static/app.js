@@ -147,6 +147,7 @@
     "orchestrator_start",
     "orchestrator_turn",
     "llm_call_done",
+    "llm_retry",
     "evaluator_check",
     "analyzing_image",
     "image_analyzed",

@@ -322,7 +322,11 @@ class OpenAICompatibleClient(BaseLLMClient):
                 "zero_token_check": True,
             }
 
-    def _call_chat_completions(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def _call_chat_completions(
+        self,
+        payload: Dict[str, Any],
+        on_retry: Optional[Any] = None,
+    ) -> Dict[str, Any]:
         """Perform POST request to /chat/completions endpoint."""
         endpoint = f"{self.base_url}/chat/completions"
 
@@ -355,7 +359,7 @@ class OpenAICompatibleClient(BaseLLMClient):
         if ssl_ctx is not None:
             urlopen_kwargs["context"] = ssl_ctx
 
-        max_retries = 2
+        max_retries = 3
         for attempt in range(max_retries + 1):
             req = urllib.request.Request(endpoint, data=req_data, headers=headers, method="POST")
             try:
@@ -364,14 +368,65 @@ class OpenAICompatibleClient(BaseLLMClient):
                     return json.loads(resp_bytes.decode("utf-8"))
             except urllib.error.HTTPError as exc:
                 err_body = exc.read().decode("utf-8", errors="replace")
-                if exc.code == 429 and attempt < max_retries:
-                    delay_s = self._extract_retry_after(exc, err_body, attempt)
+                if exc.code in (429, 500, 502, 503, 504) and attempt < max_retries:
+                    delay_s = (
+                        self._extract_retry_after(exc, err_body, attempt)
+                        if exc.code == 429
+                        else min(10.0, 1.5 * (2 ** attempt))
+                    )
+                    if callable(on_retry):
+                        try:
+                            on_retry({
+                                "attempt": attempt + 1,
+                                "max_retries": max_retries,
+                                "delay_s": round(delay_s, 2),
+                                "status_code": exc.code,
+                                "reason": f"HTTP {exc.code} rate limit" if exc.code == 429 else f"HTTP {exc.code}",
+                            })
+                        except Exception:
+                            pass
                     time.sleep(delay_s)
                     continue
                 raise ModelInferenceError(
                     f"{self.provider.upper()} API HTTP error {exc.code} at {endpoint}: {err_body}"
                 ) from exc
+            except TimeoutError as exc:
+                if attempt < max_retries:
+                    delay_s = min(8.0, 1.5 * (2 ** attempt))
+                    if callable(on_retry):
+                        try:
+                            on_retry({
+                                "attempt": attempt + 1,
+                                "max_retries": max_retries,
+                                "delay_s": round(delay_s, 2),
+                                "reason": "Request timed out",
+                            })
+                        except Exception:
+                            pass
+                    time.sleep(delay_s)
+                    continue
+                raise ModelInferenceError(
+                    f"Failed to communicate with {self.provider.upper()} API at {endpoint}: {exc}"
+                ) from exc
             except Exception as exc:
+                is_timeout_url_err = (
+                    isinstance(exc, urllib.error.URLError)
+                    and isinstance(getattr(exc, "reason", None), TimeoutError)
+                )
+                if is_timeout_url_err and attempt < max_retries:
+                    delay_s = min(8.0, 1.5 * (2 ** attempt))
+                    if callable(on_retry):
+                        try:
+                            on_retry({
+                                "attempt": attempt + 1,
+                                "max_retries": max_retries,
+                                "delay_s": round(delay_s, 2),
+                                "reason": "Connection timed out",
+                            })
+                        except Exception:
+                            pass
+                    time.sleep(delay_s)
+                    continue
                 raise ModelInferenceError(
                     f"Failed to communicate with {self.provider.upper()} API at {endpoint}: {exc}"
                 ) from exc
@@ -382,15 +437,15 @@ class OpenAICompatibleClient(BaseLLMClient):
         header_val = exc.headers.get("Retry-After") if exc.headers else None
         if header_val:
             try:
-                return min(15.0, max(0.5, float(header_val) + 0.25))
+                return min(35.0, max(0.5, float(header_val) + 0.5))
             except ValueError:
                 pass
         match = re.search(r"try again in\s+(\d+(?:\.\d+)?)\s*(ms|s)", err_body, re.IGNORECASE)
         if match:
             val = float(match.group(1))
             secs = val / 1000.0 if match.group(2).lower() == "ms" else val
-            return min(15.0, max(0.5, secs + 0.25))
-        return min(12.0, 2.0 * (attempt + 1))
+            return min(35.0, max(0.5, secs + 0.5))
+        return min(30.0, 3.0 * (attempt + 1))
 
     def chat_completion(
         self,
@@ -400,6 +455,7 @@ class OpenAICompatibleClient(BaseLLMClient):
         temperature: float = 0.2,
         model: Optional[str] = None,
         max_tokens: Optional[int] = None,
+        on_retry: Optional[Any] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
         """Standard OpenAI chat completion call with tool definitions."""
@@ -415,7 +471,7 @@ class OpenAICompatibleClient(BaseLLMClient):
             payload["tools"] = tools
             payload["tool_choice"] = tool_choice
 
-        return self._call_chat_completions(payload)
+        return self._call_chat_completions(payload, on_retry=on_retry)
 
     def generate_text(
         self,

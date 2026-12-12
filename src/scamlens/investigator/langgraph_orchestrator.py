@@ -154,6 +154,29 @@ def emit_progress(
         logger.debug("Progress callback error ignored: %s", exc)
 
 
+def _make_llm_retry_handler(
+    on_progress: ProgressCallback,
+    provider: str,
+    model: str,
+) -> Optional[Callable[[Dict[str, Any]], None]]:
+    """Build an on_retry callback that emits live wait/retry events to UI & CLI."""
+    if on_progress is None:
+        return None
+
+    def _on_retry(info: Dict[str, Any]) -> None:
+        emit_progress(
+            on_progress,
+            "llm_retry",
+            (
+                f"[LLM RETRY {info.get('attempt')}/{info.get('max_retries')}] "
+                f"{provider}/{model} — waiting {info.get('delay_s')}s ({info.get('reason', 'rate limit')})..."
+            ),
+            data={**info, "provider": provider, "model": model, "llm_call": True},
+        )
+
+    return _on_retry
+
+
 def build_orchestrator_prompt(
     cleaned_text: str,
     submission: InvestigationSubmission,
@@ -466,13 +489,17 @@ def _planner_node(
         },
     )
 
+    retry_cb = _make_llm_retry_handler(on_progress, provider, model)
     try:
         t0 = time.perf_counter()
-        response = ai.chat_completion(
-            messages=messages,
-            tools=SCAMLENS_TOOLS,
-            tool_choice="auto",
-        )
+        call_kwargs: Dict[str, Any] = {
+            "messages": messages,
+            "tools": SCAMLENS_TOOLS,
+            "tool_choice": "auto",
+        }
+        if retry_cb is not None:
+            call_kwargs["on_retry"] = retry_cb
+        response = ai.chat_completion(**call_kwargs)
         llm_latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     except ModelInferenceError as exc:
         logger.warning(
@@ -989,22 +1016,24 @@ def _synthesize_node(
         },
     )
 
+    retry_cb = _make_llm_retry_handler(on_progress, provider, model)
     try:
         t0 = time.perf_counter()
+        synth_kwargs: Dict[str, Any] = {
+            "messages": messages,
+            "tools": None,
+            "tool_choice": "auto",
+        }
+        if retry_cb is not None:
+            synth_kwargs["on_retry"] = retry_cb
         try:
             response = ai.chat_completion(
-                messages=messages,
-                tools=None,
-                tool_choice="auto",
+                **synth_kwargs,
                 response_format={"type": "json_object"},
             )
         except ModelInferenceError as exc:
             if "response_format" in str(exc).lower() or "json_object" in str(exc).lower():
-                response = ai.chat_completion(
-                    messages=messages,
-                    tools=None,
-                    tool_choice="auto",
-                )
+                response = ai.chat_completion(**synth_kwargs)
             else:
                 raise
         llm_latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
